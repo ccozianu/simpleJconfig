@@ -159,6 +159,39 @@ class SimpleRecordProcessorTest {
     }
 
     @Test
+    void rejectsNullableOnPrimitiveProperty() throws IOException {
+        CompileResult res = compile("test.IBadNullableRO", """
+                package test;
+                import me.mywiki.configurator.Nullable;
+                import me.mywiki.configurator.SimpleRecord;
+                @SimpleRecord
+                public interface IBadNullableRO {
+                    @Nullable int row();
+                }
+                """);
+        assertFalse(res.success());
+        assertTrue(res.hasErrorContaining("@Nullable cannot be applied to primitive"), () -> "Errors: " + res.errorMessages());
+    }
+
+    @Test
+    void rejectsPostBuildTakingConstructedRecordInsteadOfBuilder() throws IOException {
+        CompileResult res = compile("test.IBadHookTargetRO", """
+                package test;
+                import me.mywiki.configurator.PostBuild;
+                import me.mywiki.configurator.SimpleRecord;
+                @SimpleRecord
+                public interface IBadHookTargetRO {
+                    int x();
+
+                    @PostBuild
+                    static void init(BadHookTarget self) {}
+                }
+                """);
+        assertFalse(res.success());
+        assertTrue(res.hasErrorContaining("parameter must be BadHookTargetBuilder"), () -> "Errors: " + res.errorMessages());
+    }
+
+    @Test
     void rejectsInvalidPostBuildMethods() throws IOException {
         CompileResult res = compile("test.IBadHookRO", """
                 package test;
@@ -182,7 +215,7 @@ class SimpleRecordProcessorTest {
         assertTrue(res.hasErrorContaining("Static @PostBuild method 'badStaticZeroArgs' must take 1 parameter"),
                 () -> "Errors: " + res.errorMessages());
         assertTrue(res.hasErrorContaining("must return void"), () -> "Errors: " + res.errorMessages());
-        assertTrue(res.hasErrorContaining("must be either static or default"), () -> "Errors: " + res.errorMessages());
+        assertTrue(res.hasErrorContaining("must be either static"), () -> "Errors: " + res.errorMessages());
     }
 
     @Test
@@ -214,6 +247,7 @@ class SimpleRecordProcessorTest {
                 import java.util.Set;
                 import java.util.function.Function;
                 import me.mywiki.configurator.Derived;
+                import me.mywiki.configurator.Nullable;
                 import me.mywiki.configurator.PostBuild;
                 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToClass;
                 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToInteger;
@@ -233,6 +267,7 @@ class SimpleRecordProcessorTest {
                     int[] coords();
                     default int solvedDepsCount() { return deps().size(); }
 
+                    @Nullable
                     @TransformBy(_fun = TrimFn.class)
                     String note();
 
@@ -243,9 +278,9 @@ class SimpleRecordProcessorTest {
                     ICellRO freeze();
 
                     @PostBuild
-                    static void init(Cell self) {
-                        if (self.coords == null) {
-                            self.coords = new int[] { self.row, self.col };
+                    static void init(CellBuilder b) {
+                        if (!b.isCoordsSet() || b.coords() == null) {
+                            b.coords(new int[] { b.row(), b.col() });
                         }
                     }
 
@@ -267,24 +302,25 @@ class SimpleRecordProcessorTest {
     }
 
     @Test
-    void compilesGenericRecordWithPostBuildCleanly() throws IOException {
+    void compilesGenericRecordWithBuilderPostBuildCleanly() throws IOException {
         CompileResult res = compile("test.IPairRO", """
                 package test;
+                import me.mywiki.configurator.Nullable;
                 import me.mywiki.configurator.PostBuild;
                 import me.mywiki.configurator.SimpleRecord;
 
                 @SimpleRecord
                 public interface IPairRO<A, B extends Number> {
-                    A first();
+                    @Nullable A first();
                     B second();
                     default int tag() { return 0; }
                     PairBuilder<A, B> cloneBuilder();
                     IPairRO<A, B> freeze();
 
                     @PostBuild
-                    static <A, B extends Number> void init(Pair<A, B> self) {
-                        if (self.first != null && self.tag == 0) {
-                            self.tag = 1;
+                    static <A, B extends Number> void init(PairBuilder<A, B> b) {
+                        if (b.first() != null && b.tag() == 0) {
+                            b.tag(1);
                         }
                     }
                 }
@@ -330,6 +366,7 @@ class SimpleRecordProcessorTest {
                 package test;
                 import java.util.ArrayList;
                 import java.util.List;
+                import me.mywiki.configurator.Nullable;
                 import me.mywiki.configurator.PostBuild;
                 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToClass;
                 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToInteger;
@@ -337,16 +374,17 @@ class SimpleRecordProcessorTest {
 
                 @SimpleRecord
                 public interface ILegacyCellRO {
-                    int row();
+                    @DefaultsToInteger(val = 0) int row();
                     @DefaultsToInteger(val = 5) int col();
                     @DefaultsToClass(val = ArrayList.class) List<String> deps();
+                    @Nullable String comment();
                     default int solvedDepsCount() { return 0; }
                     LegacyCellBuilder cloneBuilder();
                     ILegacyCellRO freeze();
 
                     @PostBuild
-                    static void init(LegacyCell self) {
-                        self.solvedDepsCount = self.deps.size();
+                    static void init(LegacyCellBuilder b) {
+                        b.solvedDepsCount(b.deps().size());
                     }
                 }
                 """, List.of("--release", "8", "-Xlint:all,-options,-path,-processing", "-Werror"));

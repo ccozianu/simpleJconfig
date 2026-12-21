@@ -21,11 +21,13 @@ final class RecordModel {
     record PropertyModel(
             String name,
             String setterName,
+            String isSetName,
             TypeMirror type,
             String typeSource,
             TypeKind typeKind,
             boolean isArray,
             boolean isPrimitiveArray,
+            boolean nullable,
             FreezeCopyKind freezeCopyKind,
             ConfigModel.DefaultKind defaultKind,
             String defaultLiteral,
@@ -37,8 +39,7 @@ final class RecordModel {
     record PostBuildHook(
             String declaringInterfaceQualifiedName,
             String methodName,
-            boolean isStatic,
-            boolean takesSelf) {
+            boolean isBuilderHook) {
     }
 
     final String packageName;

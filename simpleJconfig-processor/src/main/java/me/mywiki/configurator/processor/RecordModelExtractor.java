@@ -162,7 +162,9 @@ final class RecordModelExtractor {
         boolean hasCopyOfCollision = false;
         boolean hasFreezeOfCollision = false;
 
-        // Validate @PostBuild hooks first (both static and default).
+        // Validate @PostBuild hooks:
+        //  - 1-arg static method taking <BuilderName><TypeArgs> (runs on builder before validation & construction)
+        //  - 0-arg default method (runs on validated instance before returning)
         List<RecordModel.PostBuildHook> postBuildHooks = new ArrayList<>();
         Set<ExecutableElement> seenPostBuildElements = new LinkedHashSet<>();
         for (ExecutableElement hookMethod : postBuildCandidates) {
@@ -178,7 +180,8 @@ final class RecordModelExtractor {
                 continue;
             }
             if (!isStatic && !isDefault) {
-                error(hookMethod, "@PostBuild method '" + hName + "' must be either static or default");
+                error(hookMethod, "@PostBuild method '" + hName + "' must be either static (taking "
+                        + builderSimpleName + formatTypeArgs(typeParams) + ") or default (0 parameters)");
                 hasErrors = true;
                 continue;
             }
@@ -192,44 +195,33 @@ final class RecordModelExtractor {
             if (isStatic) {
                 if (pCount != 1) {
                     error(hookMethod, "Static @PostBuild method '" + hName + "' must take 1 parameter of type "
-                            + recordSimpleName + formatTypeArgs(typeParams));
+                            + builderSimpleName + formatTypeArgs(typeParams));
                     hasErrors = true;
                     continue;
                 }
                 TypeMirror paramType = hookMethod.getParameters().get(0).asType();
-                if (!matchesGeneratedType(paramType, packageName, recordSimpleName, roElement, hookMethod, typeParams)) {
+                if (!matchesGeneratedType(paramType, packageName, builderSimpleName, roElement, hookMethod, typeParams)) {
                     error(hookMethod, "Static @PostBuild method '" + hName + "' parameter must be "
-                            + recordSimpleName + formatTypeArgs(typeParams)
-                            + ", got " + ModelExtractor.formatType(paramType));
+                            + builderSimpleName + formatTypeArgs(typeParams)
+                            + " (acts on the partially constructed builder, not the record), got "
+                            + ModelExtractor.formatType(paramType));
                     hasErrors = true;
                     continue;
                 }
                 TypeElement declaringIface = (TypeElement) hookMethod.getEnclosingElement();
                 postBuildHooks.add(new RecordModel.PostBuildHook(
-                        declaringIface.getQualifiedName().toString(), hName, true, true));
+                        declaringIface.getQualifiedName().toString(), hName, true));
             } else {
-                if (pCount == 0) {
-                    TypeElement declaringIface = (TypeElement) hookMethod.getEnclosingElement();
-                    postBuildHooks.add(new RecordModel.PostBuildHook(
-                            declaringIface.getQualifiedName().toString(), hName, false, false));
-                } else if (pCount == 1) {
-                    ExecutableType resolved = (ExecutableType) types.asMemberOf(roDeclaredType, hookMethod);
-                    TypeMirror paramType = resolved.getParameterTypes().get(0);
-                    if (!matchesGeneratedType(paramType, packageName, recordSimpleName, roElement, hookMethod, typeParams)) {
-                        error(hookMethod, "Default @PostBuild method '" + hName + "' parameter must be "
-                                + recordSimpleName + formatTypeArgs(typeParams)
-                                + ", got " + ModelExtractor.formatType(paramType));
-                        hasErrors = true;
-                        continue;
-                    }
-                    TypeElement declaringIface = (TypeElement) hookMethod.getEnclosingElement();
-                    postBuildHooks.add(new RecordModel.PostBuildHook(
-                            declaringIface.getQualifiedName().toString(), hName, false, true));
-                } else {
-                    error(hookMethod, "Default @PostBuild method '" + hName + "' must take 0 parameters or 1 parameter of type "
-                            + recordSimpleName + formatTypeArgs(typeParams));
+                if (pCount != 0) {
+                    error(hookMethod, "Default @PostBuild method '" + hName
+                            + "' must take 0 parameters (to initialize builder fields, use a static @PostBuild method taking "
+                            + builderSimpleName + formatTypeArgs(typeParams) + ")");
                     hasErrors = true;
+                    continue;
                 }
+                TypeElement declaringIface = (TypeElement) hookMethod.getEnclosingElement();
+                postBuildHooks.add(new RecordModel.PostBuildHook(
+                        declaringIface.getQualifiedName().toString(), hName, false));
             }
         }
 
@@ -269,8 +261,9 @@ final class RecordModelExtractor {
                 }
             }
 
-            if ((mName.equals("done") || mName.equals("doneFrozen")) && paramCount == 0) {
-                error(method, "Property name '" + mName + "' is reserved for the builder terminator method");
+            if ((mName.equals("done") || mName.equals("doneFrozen") || mName.equals("__create") || mName.equals("_prepareDefault"))
+                    && paramCount == 0) {
+                error(method, "Property name '" + mName + "' is reserved for generated builder methods");
                 hasErrors = true;
                 continue;
             }
@@ -345,11 +338,19 @@ final class RecordModelExtractor {
                 continue;
             }
 
+            boolean nullable = isNullableProperty(method, propType);
+            if (nullable && propType.getKind().isPrimitive()) {
+                error(method, "@Nullable cannot be applied to primitive property '" + mName + "'");
+                hasErrors = true;
+                continue;
+            }
+
             if (mName.equals("from") && types.isSameType(types.erasure(propType), erasedRoType)) {
                 hasFromCollisionOnBuilder = true;
             }
 
             String setterName = javaBeanSetterName(mName);
+            String isSetName = isSetMethodName(mName);
             if (!usedSetterNames.add(setterName)) {
                 error(method, "Property '" + mName + "' produces duplicate JavaBean setter name '" + setterName + "'");
                 hasErrors = true;
@@ -513,11 +514,13 @@ final class RecordModelExtractor {
             properties.put(mName, new RecordModel.PropertyModel(
                     mName,
                     setterName,
+                    isSetName,
                     propType,
                     ModelExtractor.formatType(propType),
                     propType.getKind(),
                     isArray,
                     isPrimitiveArray,
+                    nullable,
                     freezeCopyKind,
                     defaultKind,
                     defaultLiteral,
@@ -550,13 +553,26 @@ final class RecordModelExtractor {
                 roElement));
     }
 
+    private boolean isNullableProperty(ExecutableElement method, TypeMirror propType) {
+        for (AnnotationMirror am : method.getAnnotationMirrors()) {
+            if ("Nullable".equals(am.getAnnotationType().asElement().getSimpleName().toString())) {
+                return true;
+            }
+        }
+        for (AnnotationMirror am : propType.getAnnotationMirrors()) {
+            if ("Nullable".equals(am.getAnnotationType().asElement().getSimpleName().toString())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private RecordModel.FreezeCopyKind determineFreezeCopyKind(TypeMirror propType, boolean isPrimitiveArray) {
         if (isPrimitiveArray) {
             return RecordModel.FreezeCopyKind.PRIMITIVE_ARRAY;
         }
         if (propType.getKind() == TypeKind.DECLARED) {
             DeclaredType dt = (DeclaredType) propType;
-            // Only defensively wrap parameterized List/Set/Map so raw types never cause unchecked warnings.
             if (!dt.getTypeArguments().isEmpty() && dt.asElement() instanceof TypeElement te) {
                 String fqcn = te.getQualifiedName().toString();
                 if ("java.util.List".equals(fqcn)) {
@@ -575,6 +591,10 @@ final class RecordModelExtractor {
 
     private static String javaBeanSetterName(String propName) {
         return "set" + Character.toUpperCase(propName.charAt(0)) + propName.substring(1);
+    }
+
+    private static String isSetMethodName(String propName) {
+        return "is" + Character.toUpperCase(propName.charAt(0)) + propName.substring(1) + "Set";
     }
 
     private List<ExecutableElement> collectPostBuildMethods(TypeElement iface) {

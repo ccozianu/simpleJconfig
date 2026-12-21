@@ -104,6 +104,7 @@ With `@SimpleRecord`, you declare a read-only interface following the mandatory 
 import java.util.ArrayList;
 import java.util.List;
 import me.mywiki.configurator.Derived;
+import me.mywiki.configurator.Nullable;
 import me.mywiki.configurator.PostBuild;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToClass;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToInteger;
@@ -117,6 +118,7 @@ public interface ICellRO {
     @DefaultsToClass(val = ArrayList.class) List<String> deps();
     default int solvedDepsCount() { return 0; }
     int[] coords();
+    @Nullable String note(); // explicitly optional/nullable; all other fields must be assigned & non-null
 
     @Derived
     default String key() { return row() + ":" + col(); }
@@ -125,11 +127,12 @@ public interface ICellRO {
     CellBuilder cloneBuilder();
     ICellRO freeze();
 
-    // Runs automatically after default construction and builder.done()
+    // Runs on the partially constructed builder AFTER all defaults are populated,
+    // and BEFORE final completeness/non-null validation constructs Cell!
     @PostBuild
-    static void init(Cell self) {
-        if (self.coords == null) {
-            self.coords = new int[] { self.row, self.col };
+    static void init(CellBuilder b) {
+        if ((!b.isCoordsSet() || b.coords() == null) && b.isRowSet() && b.isColSet()) {
+            b.coords(new int[] { b.row(), b.col() });
         }
     }
 
@@ -145,32 +148,33 @@ public interface ICellRO {
 The processor generates **`Cell`** (implementing `ICellRO`) and **`CellBuilder`**:
 
 ```java
-// 1. Default constructor (populates all defaults + runs @PostBuild)
-Cell empty = new Cell();
-
-// 2. Keyword construction via builder
+// 1. Keyword construction via builder (illegal states are unrepresentable!)
+//    If any non-@Nullable field is still unassigned or null after defaults + @PostBuild,
+//    done() throws MissingPropertyException BEFORE Cell is ever allocated.
 Cell cell = Cell.builder()
         .row(3)
         .col(7)
         .done();
 
-// 3. Direct mutable field access + record-style getters + void JavaBean setters
+// 2. Direct mutable field access + record-style getters + void JavaBean setters
 cell.solvedDepsCount++;
 cell.deps.add("upstream");
 cell.setWeight(5);
 assert cell.solvedDepsCount() == 1;
 
-// 4. Copy-with-modification (re-runs @PostBuild)
+// 3. Copy-with-modification (re-runs @PostBuild on the builder)
 Cell shifted = cell.cloneBuilder().col(8).coords(null).done();
 
-// 5. Fail-fast hashCode() prevents mutable keys in HashSet / HashMap!
+// 4. Fail-fast hashCode() prevents mutable keys in HashSet / HashMap!
 // cell.hashCode(); // -> throws IllegalStateException("Cannot call hashCode() on mutable Cell; call freeze() first")
 
-// 6. Freeze into a detached immutable ICellRO snapshot when you need immutability or hashing
+// 5. Freeze into a detached immutable ICellRO snapshot when you need immutability or hashing
 ICellRO frozen = cell.freeze();          // defensive unmodifiable copies for List/Set/Map & primitive arrays
 Set<ICellRO> visited = new HashSet<>();
 visited.add(frozen);                     // safe! value-based hashCode() & symmetric equals()
 ```
+
+*(Note: `new Cell()` is also generated and runs through the exact same validated builder pipeline — succeeding whenever defaults and `@PostBuild` cover all non-`@Nullable` fields, and failing fast with `MissingPropertyException` otherwise.)*
 
 ### Algebraic Sum Types with Sealed Interfaces (Java 21+)
 

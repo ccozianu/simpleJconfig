@@ -6,18 +6,17 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * Marks a post-construction initialization or validation hook on a {@link SimpleRecord} interface.
- *
- * <p>Annotated methods are executed automatically after default values and builder-supplied fields
- * have been populated (both in the default no-arg constructor {@code new MyRecord()} and in
- * {@code MyRecordBuilder.done()} / {@code doneFrozen()}).
+ * Marks a post-initialization or validation hook on a {@link SimpleRecord} interface.
  *
  * <p>Two signatures are supported (both must return {@code void} and must not be {@code private}):
  * <ul>
- *   <li><b>0-arg {@code default} method</b> (validation / invariant check):
+ *   <li><b>1-arg {@code static} builder hook</b> (runs on the partially constructed builder <em>after</em>
+ *       caller-supplied values and all defaults have been populated, and <em>before</em> final
+ *       completeness/non-null validation and record construction):
+ *       {@code @PostBuild static void init(MyRecordBuilder b) { ... }}</li>
+ *   <li><b>0-arg {@code default} validation hook</b> (runs right after all fields are validated and
+ *       populated, before the new record instance is returned):
  *       {@code @PostBuild default void validate() { ... }}</li>
- *   <li><b>1-arg {@code static} or {@code default} method</b> (custom mutable initialization):
- *       {@code @PostBuild static void init(MyRecord self) { self.count = self.items.size(); }}</li>
  * </ul>
  */
 @Retention(RetentionPolicy.RUNTIME)

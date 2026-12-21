@@ -8,9 +8,12 @@ import javax.lang.model.type.TypeKind;
 /**
  * Generates clean, zero-reflection, JDK 8+ compatible Java source files for validated {@link RecordModel} instances:
  * <ul>
- *   <li>{@code <Name>.java} — mutable record class with public fields, getters, JavaBean setters, default &amp; copy constructors,
- *       {@code cloneBuilder()}, {@code freeze()}, fail-fast {@code hashCode()}, and nested immutable {@code _Frozen} snapshot</li>
- *   <li>{@code <Name>Builder.java} — fluent keyword builder with {@code done()}, {@code doneFrozen()}, and {@code from(RO)}</li>
+ *   <li>{@code <Name>Builder.java} — fluent keyword builder with getters, {@code is<Prop>Set()} checks,
+ *       staged initialization (defaults -&gt; {@code @PostBuild} builder hooks -&gt; completeness/non-null
+ *       validation), {@code done()}, {@code doneFrozen()}, and {@code from(RO)}</li>
+ *   <li>{@code <Name>.java} — mutable record class with public fields, getters, JavaBean setters,
+ *       validated default &amp; copy constructors, {@code cloneBuilder()}, {@code freeze()},
+ *       fail-fast {@code hashCode()}, and nested immutable {@code _Frozen} snapshot</li>
  * </ul>
  */
 final class RecordSourceEmitter {
@@ -30,6 +33,19 @@ final class RecordSourceEmitter {
         String recordRef = model.recordTypeRef();
         String roRef = model.roTypeRef();
 
+        List<RecordModel.PropertyModel> defaultMethodProps = new ArrayList<>();
+        for (RecordModel.PropertyModel p : model.properties) {
+            if (p.defaultKind() == ConfigModel.DefaultKind.DEFAULT_METHOD) {
+                defaultMethodProps.add(p);
+            }
+        }
+        List<RecordModel.PostBuildHook> builderHooks = new ArrayList<>();
+        for (RecordModel.PostBuildHook h : model.postBuildHooks) {
+            if (h.isBuilderHook()) {
+                builderHooks.add(h);
+            }
+        }
+
         emitPackageAndHeader(sb, model.packageName, targetVersion);
         sb.append(vis).append("final class ").append(model.builderSimpleName).append(tpDecl).append(" {\n\n");
 
@@ -47,6 +63,13 @@ final class RecordSourceEmitter {
         sb.append("    private ").append(model.builderSimpleName).append("() {\n");
         sb.append("    }\n\n");
 
+        sb.append("    private ").append(model.builderSimpleName).append("(").append(builderSelf).append(" _copy) {\n");
+        for (RecordModel.PropertyModel p : model.properties) {
+            sb.append("        this._f_").append(p.name()).append(" = _copy._f_").append(p.name()).append(";\n");
+            sb.append("        this._s_").append(p.name()).append(" = _copy._s_").append(p.name()).append(";\n");
+        }
+        sb.append("    }\n\n");
+
         sb.append("    private ").append(model.builderSimpleName).append("(").append(roRef).append(" _src) {\n");
         sb.append("        java.util.Objects.requireNonNull(_src, \"source must not be null\");\n");
         for (RecordModel.PropertyModel p : model.properties) {
@@ -57,13 +80,30 @@ final class RecordSourceEmitter {
 
         // Static factories
         String staticTp = tpDecl.isEmpty() ? "" : tpDecl + " ";
-        sb.append("    public static ").append(staticTp).append(builderSelf).append(" create() {\n");
+        boolean hasCreateProp = hasProperty(model, "create");
+        boolean hasBuilderProp = hasProperty(model, "builder");
+
+        sb.append("    static ").append(staticTp).append(builderSelf).append(" __create() {\n");
         sb.append("        return new ").append(model.builderSimpleName).append(diamond).append("();\n");
         sb.append("    }\n\n");
 
-        sb.append("    public static ").append(staticTp).append(builderSelf).append(" builder() {\n");
-        sb.append("        return new ").append(model.builderSimpleName).append(diamond).append("();\n");
+        sb.append("    static ").append(staticTp).append(builderSelf).append(" _prepareDefault() {\n");
+        sb.append("        ").append(builderSelf).append(" _work = new ").append(model.builderSimpleName).append(diamond).append("();\n");
+        sb.append("        _work._prepareForBuild();\n");
+        sb.append("        return _work;\n");
         sb.append("    }\n\n");
+
+        if (!hasCreateProp) {
+            sb.append("    public static ").append(staticTp).append(builderSelf).append(" create() {\n");
+            sb.append("        return new ").append(model.builderSimpleName).append(diamond).append("();\n");
+            sb.append("    }\n\n");
+        }
+
+        if (!hasBuilderProp) {
+            sb.append("    public static ").append(staticTp).append(builderSelf).append(" builder() {\n");
+            sb.append("        return new ").append(model.builderSimpleName).append(diamond).append("();\n");
+            sb.append("    }\n\n");
+        }
 
         sb.append("    public static ").append(staticTp).append(builderSelf).append(" __from(").append(roRef).append(" _src) {\n");
         sb.append("        return new ").append(model.builderSimpleName).append(diamond).append("(_src);\n");
@@ -75,7 +115,7 @@ final class RecordSourceEmitter {
             sb.append("    }\n\n");
         }
 
-        // Fluent keyword setters
+        // Fluent keyword setters, getters, and is<Prop>Set() checks
         for (RecordModel.PropertyModel p : model.properties) {
             if (p.transformerNeedsCast()) {
                 sb.append("    @SuppressWarnings(\"unchecked\")\n");
@@ -94,17 +134,104 @@ final class RecordSourceEmitter {
             sb.append("        this._s_").append(p.name()).append(" = true;\n");
             sb.append("        return this;\n");
             sb.append("    }\n\n");
+
+            sb.append("    public ").append(p.typeSource()).append(" ").append(p.name()).append("() {\n");
+            sb.append("        return this._f_").append(p.name()).append(";\n");
+            sb.append("    }\n\n");
+
+            if (!hasProperty(model, p.isSetName())) {
+                sb.append("    public boolean ").append(p.isSetName()).append("() {\n");
+                sb.append("        return this._s_").append(p.name()).append(";\n");
+                sb.append("    }\n\n");
+            }
         }
 
-        // done() -> mutable record
-        sb.append("    public ").append(recordRef).append(" done() {\n");
-        sb.append("        return new ").append(model.recordSimpleName).append(diamond).append("(this);\n");
+        // Staged initialization & validation on isolated working builder
+        sb.append("    void _prepareForBuild() {\n");
+        // Stage 1: Apply annotation defaults (@DefaultsTo*) to unset fields
+        for (RecordModel.PropertyModel p : model.properties) {
+            if (p.defaultKind() == ConfigModel.DefaultKind.STRING || p.defaultKind() == ConfigModel.DefaultKind.INTEGER) {
+                sb.append("        if (!this._s_").append(p.name()).append(") {\n");
+                sb.append("            this._f_").append(p.name()).append(" = ").append(p.defaultLiteral()).append(";\n");
+                sb.append("            this._s_").append(p.name()).append(" = true;\n");
+                sb.append("        }\n");
+            } else if (p.defaultKind() == ConfigModel.DefaultKind.CLASS) {
+                sb.append("        if (!this._s_").append(p.name()).append(") {\n");
+                sb.append("            this._f_").append(p.name()).append(" = new ").append(p.defaultLiteral())
+                        .append(p.defaultClassGeneric() ? "<>()" : "()").append(";\n");
+                sb.append("            this._s_").append(p.name()).append(" = true;\n");
+                sb.append("        }\n");
+            }
+        }
+        // Stage 2: Apply Java default methods via cycle-safe, order-independent _DefaultResolver
+        if (!defaultMethodProps.isEmpty()) {
+            sb.append("        _DefaultResolver").append(tpArgs).append(" _res = new _DefaultResolver").append(diamond).append("(this);\n");
+            for (RecordModel.PropertyModel p : defaultMethodProps) {
+                sb.append("        ").append(p.typeSource()).append(" _d_").append(p.name())
+                        .append(" = this._s_").append(p.name())
+                        .append(" ? this._f_").append(p.name())
+                        .append(" : _res.").append(p.name()).append("();\n");
+            }
+            for (RecordModel.PropertyModel p : defaultMethodProps) {
+                sb.append("        if (!this._s_").append(p.name()).append(") {\n");
+                sb.append("            this._f_").append(p.name()).append(" = _d_").append(p.name()).append(";\n");
+                sb.append("            this._s_").append(p.name()).append(" = true;\n");
+                sb.append("        }\n");
+            }
+        }
+        // Stage 3: Execute static @PostBuild builder hooks after all defaults are populated
+        for (RecordModel.PostBuildHook hook : builderHooks) {
+            sb.append("        ").append(hook.declaringInterfaceQualifiedName())
+                    .append('.').append(hook.methodName()).append("(this);\n");
+        }
+        // Stage 4: Verify all non-@Nullable fields are assigned (and non-null for reference types)
+        List<RecordModel.PropertyModel> requiredProps = new ArrayList<>();
+        for (RecordModel.PropertyModel p : model.properties) {
+            if (!p.nullable()) {
+                requiredProps.add(p);
+            }
+        }
+        if (!requiredProps.isEmpty()) {
+            sb.append("        java.util.List<String> _missing = null;\n");
+            for (RecordModel.PropertyModel p : requiredProps) {
+                sb.append("        if (!this._s_").append(p.name()).append(") {\n");
+                sb.append("            if (_missing == null) {\n");
+                sb.append("                _missing = new java.util.ArrayList<>();\n");
+                sb.append("            }\n");
+                sb.append("            _missing.add(\"").append(p.name()).append("\");\n");
+                if (!p.typeKind().isPrimitive()) {
+                    sb.append("        } else if (this._f_").append(p.name()).append(" == null) {\n");
+                    sb.append("            if (_missing == null) {\n");
+                    sb.append("                _missing = new java.util.ArrayList<>();\n");
+                    sb.append("            }\n");
+                    sb.append("            _missing.add(\"").append(p.name()).append(" (null)\");\n");
+                }
+                sb.append("        }\n");
+            }
+            sb.append("        if (_missing != null) {\n");
+            sb.append("            throw new me.mywiki.configurator.ReflectiveConfigurator.MissingPropertyException(\n");
+            sb.append("                    \"Record ").append(model.recordSimpleName)
+                    .append(" missing required properties: \" + _missing);\n");
+            sb.append("        }\n");
+        }
         sb.append("    }\n\n");
 
-        // doneFrozen() -> immutable RO snapshot
+        // done() -> validated mutable record (operating on isolated copy so builder stays reusable)
+        sb.append("    public ").append(recordRef).append(" done() {\n");
+        sb.append("        ").append(builderSelf).append(" _work = new ").append(model.builderSimpleName).append(diamond).append("(this);\n");
+        sb.append("        _work._prepareForBuild();\n");
+        sb.append("        return new ").append(model.recordSimpleName).append(diamond).append("(_work);\n");
+        sb.append("    }\n\n");
+
+        // doneFrozen() -> validated immutable RO snapshot
         sb.append("    public ").append(roRef).append(" doneFrozen() {\n");
-        sb.append("        return new ").append(model.recordSimpleName).append(diamond).append("(this).freeze();\n");
+        sb.append("        return done().freeze();\n");
         sb.append("    }\n");
+
+        // Nested _DefaultResolver inside Builder (only emitted when default methods exist)
+        if (!defaultMethodProps.isEmpty()) {
+            emitDefaultResolver(sb, model, builderSelf);
+        }
 
         sb.append("}\n");
         return sb.toString();
@@ -119,11 +246,12 @@ final class RecordSourceEmitter {
         String roRef = model.roTypeRef();
         String recordRef = model.recordTypeRef();
         String builderRef = model.builderTypeRef();
+        String builderWitness = tpArgs.isEmpty() ? "" : tpArgs;
 
-        List<RecordModel.PropertyModel> defaultMethodProps = new ArrayList<>();
-        for (RecordModel.PropertyModel p : model.properties) {
-            if (p.defaultKind() == ConfigModel.DefaultKind.DEFAULT_METHOD) {
-                defaultMethodProps.add(p);
+        List<RecordModel.PostBuildHook> validationHooks = new ArrayList<>();
+        for (RecordModel.PostBuildHook h : model.postBuildHooks) {
+            if (!h.isBuilderHook()) {
+                validationHooks.add(h);
             }
         }
 
@@ -148,19 +276,19 @@ final class RecordSourceEmitter {
 
         if (!hasBuilderProp) {
             sb.append("    public static ").append(staticTp).append(builderRef).append(" builder() {\n");
-            sb.append("        return ").append(model.builderSimpleName).append(".create();\n");
+            sb.append("        return ").append(model.builderSimpleName).append(".").append(builderWitness).append("__create();\n");
             sb.append("    }\n\n");
         }
 
         if (!hasCreateProp) {
             sb.append("    public static ").append(staticTp).append(builderRef).append(" create() {\n");
-            sb.append("        return ").append(model.builderSimpleName).append(".create();\n");
+            sb.append("        return ").append(model.builderSimpleName).append(".").append(builderWitness).append("__create();\n");
             sb.append("    }\n\n");
         }
 
         if (!model.hasFromCollisionOnRecord) {
             sb.append("    public static ").append(staticTp).append(builderRef).append(" from(").append(roRef).append(" _src) {\n");
-            sb.append("        return ").append(model.builderSimpleName).append(".__from(_src);\n");
+            sb.append("        return ").append(model.builderSimpleName).append(".").append(builderWitness).append("__from(_src);\n");
             sb.append("    }\n\n");
         }
 
@@ -180,76 +308,41 @@ final class RecordSourceEmitter {
             sb.append("    }\n\n");
         }
 
-        // Default no-arg constructor: populates all declared defaults + runs @PostBuild hooks
+        // Default no-arg constructor: routes through the exact same validated builder pipeline
         sb.append("    ").append(vis).append(model.recordSimpleName).append("() {\n");
-        for (RecordModel.PropertyModel p : model.properties) {
-            if (p.defaultKind() == ConfigModel.DefaultKind.STRING || p.defaultKind() == ConfigModel.DefaultKind.INTEGER) {
-                sb.append("        this.").append(p.name()).append(" = ").append(p.defaultLiteral()).append(";\n");
-            } else if (p.defaultKind() == ConfigModel.DefaultKind.CLASS) {
-                sb.append("        this.").append(p.name()).append(" = new ").append(p.defaultLiteral())
-                        .append(p.defaultClassGeneric() ? "<>()" : "()").append(";\n");
-            }
-        }
-        if (!defaultMethodProps.isEmpty()) {
-            sb.append("        _DefaultResolver").append(tpArgs).append(" _res = new _DefaultResolver").append(diamond).append("(null");
-            for (RecordModel.PropertyModel p : model.properties) {
-                if (p.defaultKind() != ConfigModel.DefaultKind.DEFAULT_METHOD) {
-                    sb.append(", this.").append(p.name());
-                }
-            }
-            sb.append(");\n");
-            for (RecordModel.PropertyModel p : defaultMethodProps) {
-                sb.append("        this.").append(p.name()).append(" = _res.").append(p.name()).append("();\n");
-            }
-        }
-        if (!model.postBuildHooks.isEmpty()) {
-            sb.append("        _runPostBuild();\n");
-        }
+        sb.append("        this(").append(model.builderSimpleName).append(".").append(builderWitness).append("_prepareDefault());\n");
         sb.append("    }\n\n");
 
-        // Copy constructor from any I<Name>RO
+        // Copy constructor from any I<Name>RO (validates non-null for non-@Nullable reference properties)
         sb.append("    ").append(vis).append(model.recordSimpleName).append("(").append(roRef).append(" _src) {\n");
         sb.append("        java.util.Objects.requireNonNull(_src, \"source must not be null\");\n");
         for (RecordModel.PropertyModel p : model.properties) {
-            sb.append("        this.").append(p.name()).append(" = _src.").append(p.name()).append("();\n");
+            if (!p.typeKind().isPrimitive() && !p.nullable()) {
+                sb.append("        this.").append(p.name()).append(" = java.util.Objects.requireNonNull(_src.")
+                        .append(p.name()).append("(), \"Property '").append(p.name()).append("' must not be null\");\n");
+            } else {
+                sb.append("        this.").append(p.name()).append(" = _src.").append(p.name()).append("();\n");
+            }
+        }
+        if (!validationHooks.isEmpty()) {
+            sb.append("        _runValidationHooks();\n");
         }
         sb.append("    }\n\n");
 
-        // Builder constructor: applies builder-supplied fields + defaults + @PostBuild hooks
+        // Package-private constructor from already-validated builder
         sb.append("    ").append(model.recordSimpleName).append("(").append(builderRef).append(" _b) {\n");
         for (RecordModel.PropertyModel p : model.properties) {
-            if (p.defaultKind() != ConfigModel.DefaultKind.DEFAULT_METHOD) {
-                sb.append("        this.").append(p.name()).append(" = ").append(nonDefaultBuilderExpr(p)).append(";\n");
-            }
+            sb.append("        this.").append(p.name()).append(" = _b._f_").append(p.name()).append(";\n");
         }
-        if (!defaultMethodProps.isEmpty()) {
-            sb.append("        _DefaultResolver").append(tpArgs).append(" _res = new _DefaultResolver").append(diamond).append("(_b");
-            for (RecordModel.PropertyModel p : model.properties) {
-                if (p.defaultKind() != ConfigModel.DefaultKind.DEFAULT_METHOD) {
-                    sb.append(", this.").append(p.name());
-                }
-            }
-            sb.append(");\n");
-            for (RecordModel.PropertyModel p : defaultMethodProps) {
-                sb.append("        this.").append(p.name()).append(" = _res.").append(p.name()).append("();\n");
-            }
-        }
-        if (!model.postBuildHooks.isEmpty()) {
-            sb.append("        _runPostBuild();\n");
+        if (!validationHooks.isEmpty()) {
+            sb.append("        _runValidationHooks();\n");
         }
         sb.append("    }\n\n");
 
-        if (!model.postBuildHooks.isEmpty()) {
-            sb.append("    private void _runPostBuild() {\n");
-            for (RecordModel.PostBuildHook hook : model.postBuildHooks) {
-                if (hook.isStatic()) {
-                    sb.append("        ").append(hook.declaringInterfaceQualifiedName())
-                            .append('.').append(hook.methodName()).append("(this);\n");
-                } else if (hook.takesSelf()) {
-                    sb.append("        this.").append(hook.methodName()).append("(this);\n");
-                } else {
-                    sb.append("        this.").append(hook.methodName()).append("();\n");
-                }
+        if (!validationHooks.isEmpty()) {
+            sb.append("    private void _runValidationHooks() {\n");
+            for (RecordModel.PostBuildHook hook : validationHooks) {
+                sb.append("        this.").append(hook.methodName()).append("();\n");
             }
             sb.append("    }\n\n");
         }
@@ -266,14 +359,26 @@ final class RecordSourceEmitter {
             }
             sb.append("    public void ").append(p.setterName())
                     .append("(").append(p.typeSource()).append(" _val) {\n");
+            boolean enforceNonNull = !p.typeKind().isPrimitive() && !p.nullable();
             if (p.transformerQualifiedName() != null) {
-                sb.append("        this.").append(p.name()).append(" = ");
+                sb.append("        ").append(p.typeSource()).append(" _transformed = ");
                 if (p.transformerNeedsCast()) {
                     sb.append("(").append(boxedTypeName(p)).append(") ");
                 }
                 sb.append("_T_").append(p.name()).append(".apply(_val);\n");
+                if (enforceNonNull) {
+                    sb.append("        this.").append(p.name()).append(" = java.util.Objects.requireNonNull(_transformed, \"Property '")
+                            .append(p.name()).append("' must not be null\");\n");
+                } else {
+                    sb.append("        this.").append(p.name()).append(" = _transformed;\n");
+                }
             } else {
-                sb.append("        this.").append(p.name()).append(" = _val;\n");
+                if (enforceNonNull) {
+                    sb.append("        this.").append(p.name()).append(" = java.util.Objects.requireNonNull(_val, \"Property '")
+                            .append(p.name()).append("' must not be null\");\n");
+                } else {
+                    sb.append("        this.").append(p.name()).append(" = _val;\n");
+                }
             }
             sb.append("    }\n\n");
         }
@@ -283,7 +388,7 @@ final class RecordSourceEmitter {
             sb.append("    @Override\n");
         }
         sb.append("    public ").append(builderRef).append(" cloneBuilder() {\n");
-        sb.append("        return ").append(model.builderSimpleName).append(".__from(this);\n");
+        sb.append("        return ").append(model.builderSimpleName).append(".").append(builderWitness).append("__from(this);\n");
         sb.append("    }\n\n");
 
         // freeze() -> detached immutable I<Name>RO snapshot
@@ -307,11 +412,6 @@ final class RecordSourceEmitter {
         // toString()
         emitToString(sb, model, model.recordSimpleName, "this.", "    ");
 
-        // Order-independent, cycle-safe _DefaultResolver (only emitted when default methods exist)
-        if (!defaultMethodProps.isEmpty()) {
-            emitDefaultResolver(sb, model, builderRef);
-        }
-
         // Nested immutable _Frozen snapshot
         emitFrozenClass(sb, model);
 
@@ -321,8 +421,10 @@ final class RecordSourceEmitter {
 
     private static void emitFrozenClass(StringBuilder sb, RecordModel model) {
         String tpDecl = model.typeParamDeclarations();
+        String tpArgs = model.typeParamArgs();
         String roRef = model.roTypeRef();
         String builderRef = model.builderTypeRef();
+        String builderWitness = tpArgs.isEmpty() ? "" : tpArgs;
 
         boolean needsListHelper = false;
         boolean needsSetHelper = false;
@@ -372,7 +474,7 @@ final class RecordSourceEmitter {
         if (model.declaresCloneBuilder) {
             sb.append("        @Override\n");
             sb.append("        public ").append(builderRef).append(" cloneBuilder() {\n");
-            sb.append("            return ").append(model.builderSimpleName).append(".__from(this);\n");
+            sb.append("            return ").append(model.builderSimpleName).append(".").append(builderWitness).append("__from(this);\n");
             sb.append("        }\n\n");
         }
 
@@ -418,37 +520,24 @@ final class RecordSourceEmitter {
                 .append(" implements ").append(roRef).append(" {\n");
         sb.append("        private final ").append(builderRef).append(" _b;\n");
         for (RecordModel.PropertyModel p : model.properties) {
-            if (p.defaultKind() != ConfigModel.DefaultKind.DEFAULT_METHOD) {
-                sb.append("        private final ").append(p.typeSource()).append(" _f_").append(p.name()).append(";\n");
-            } else {
+            if (p.defaultKind() == ConfigModel.DefaultKind.DEFAULT_METHOD) {
                 sb.append("        private ").append(p.typeSource()).append(" _v_").append(p.name()).append(";\n");
                 sb.append("        private boolean _r_").append(p.name()).append(";\n");
                 sb.append("        private boolean _in_").append(p.name()).append(";\n");
             }
         }
 
-        sb.append("\n        _DefaultResolver(").append(builderRef).append(" _b");
-        for (RecordModel.PropertyModel p : model.properties) {
-            if (p.defaultKind() != ConfigModel.DefaultKind.DEFAULT_METHOD) {
-                sb.append(", ").append(p.typeSource()).append(" _p_").append(p.name());
-            }
-        }
-        sb.append(") {\n");
+        sb.append("\n        _DefaultResolver(").append(builderRef).append(" _b) {\n");
         sb.append("            this._b = _b;\n");
-        for (RecordModel.PropertyModel p : model.properties) {
-            if (p.defaultKind() != ConfigModel.DefaultKind.DEFAULT_METHOD) {
-                sb.append("            this._f_").append(p.name()).append(" = _p_").append(p.name()).append(";\n");
-            }
-        }
         sb.append("        }\n\n");
 
         for (RecordModel.PropertyModel p : model.properties) {
             sb.append("        @Override\n");
             sb.append("        public ").append(p.typeSource()).append(" ").append(p.name()).append("() {\n");
             if (p.defaultKind() != ConfigModel.DefaultKind.DEFAULT_METHOD) {
-                sb.append("            return this._f_").append(p.name()).append(";\n");
+                sb.append("            return this._b._f_").append(p.name()).append(";\n");
             } else {
-                sb.append("            if (this._b != null && this._b._s_").append(p.name()).append(") {\n");
+                sb.append("            if (this._b._s_").append(p.name()).append(") {\n");
                 sb.append("                return this._b._f_").append(p.name()).append(";\n");
                 sb.append("            }\n");
                 sb.append("            if (!this._r_").append(p.name()).append(") {\n");
@@ -583,16 +672,6 @@ final class RecordSourceEmitter {
         }
         sb.append("}\";\n");
         sb.append(indent).append("}\n");
-    }
-
-    private static String nonDefaultBuilderExpr(RecordModel.PropertyModel p) {
-        return switch (p.defaultKind()) {
-            case NONE -> "_b._f_" + p.name();
-            case STRING, INTEGER -> "_b._s_" + p.name() + " ? _b._f_" + p.name() + " : " + p.defaultLiteral();
-            case CLASS -> "_b._s_" + p.name() + " ? _b._f_" + p.name() + " : new "
-                    + p.defaultLiteral() + (p.defaultClassGeneric() ? "<>()" : "()");
-            case DEFAULT_METHOD -> throw new AssertionError();
-        };
     }
 
     private static void emitPackageAndHeader(StringBuilder sb, String packageName, SourceVersion targetVersion) {

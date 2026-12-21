@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -19,15 +20,17 @@ import java.util.function.Function;
 import org.junit.jupiter.api.Test;
 
 import me.mywiki.configurator.Derived;
+import me.mywiki.configurator.Nullable;
 import me.mywiki.configurator.PostBuild;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToClass;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToInteger;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToString;
+import me.mywiki.configurator.ReflectiveConfigurator.MissingPropertyException;
 import me.mywiki.configurator.ReflectiveConfigurator.TransformBy;
 import me.mywiki.configurator.SimpleRecord;
 
 /**
- * End-to-end Maven APT integration tests for {@link SimpleRecord} and {@link PostBuild}.
+ * End-to-end Maven APT integration tests for {@link SimpleRecord}, {@link PostBuild}, and {@link Nullable}.
  */
 class GeneratedRecordTests {
 
@@ -40,6 +43,10 @@ class GeneratedRecordTests {
         }
     }
 
+    /**
+     * Record with required (non-defaulted) fields {@code row}, {@code col}, {@code coords}
+     * (populated by {@code @PostBuild} on the builder), plus an explicit {@code @Nullable} field.
+     */
     @SimpleRecord
     public interface ICellRO {
         int row();
@@ -55,6 +62,7 @@ class GeneratedRecordTests {
         default int priority() { return weight() * 10 + solvedDepsCount(); }
         default int solvedDepsCount() { return 0; }
 
+        @Nullable
         @TransformBy(_fun = TrimUpper.class)
         String code();
 
@@ -65,9 +73,9 @@ class GeneratedRecordTests {
         ICellRO freeze();
 
         @PostBuild
-        static void init(Cell self) {
-            if (self.coords == null) {
-                self.coords = new int[] { self.row, self.col };
+        static void init(CellBuilder b) {
+            if ((!b.isCoordsSet() || b.coords() == null) && b.isRowSet() && b.isColSet()) {
+                b.coords(new int[] { b.row(), b.col() });
             }
         }
 
@@ -79,6 +87,25 @@ class GeneratedRecordTests {
         }
     }
 
+    /**
+     * Record where every non-@Nullable field has a default or is populated by @PostBuild,
+     * so the no-arg default constructor {@code new Counter()} produces a completely valid record.
+     */
+    @SimpleRecord
+    public interface ICounterRO {
+        @DefaultsToInteger(val = 0) int count();
+        @DefaultsToClass(val = ArrayList.class) List<String> history();
+        String tag();
+        @Nullable String note();
+
+        @PostBuild
+        static void init(CounterBuilder b) {
+            if (!b.isTagSet()) {
+                b.tag("cnt-" + b.count());
+            }
+        }
+    }
+
     @SimpleRecord
     public interface IBoxRO<T> {
         T value();
@@ -86,9 +113,9 @@ class GeneratedRecordTests {
         IBoxRO<T> freeze();
 
         @PostBuild
-        static <T> void init(Box<T> self) {
-            if (self.value != null && self.version < 1) {
-                self.version = 1;
+        static <T> void init(BoxBuilder<T> b) {
+            if (b.isValueSet() && b.value() != null && b.version() < 1) {
+                b.version(1);
             }
         }
     }
@@ -132,34 +159,72 @@ class GeneratedRecordTests {
         assertEquals(2, cell.solvedDepsCount);
         assertEquals(2, cell.solvedDepsCount());
 
-        // Void JavaBean setters (including @TransformBy)
+        // Void JavaBean setters (including @TransformBy and non-null guard)
         cell.setLabel("updated");
         cell.setCode("  xy9 ");
         assertEquals("updated", cell.label);
         assertEquals("XY9", cell.code);
+
+        // Non-@Nullable setter rejects null; @Nullable setter accepts null
+        assertThrows(NullPointerException.class, () -> cell.setLabel(null));
+        cell.setCode(null);
+        assertNull(cell.code);
     }
 
     @Test
-    void defaultConstructorPopulatesDefaultsAndRunsPostBuild() {
-        Cell c1 = new Cell();
-        Cell c2 = new Cell();
+    void missingRequiredOrNullFieldsFailBeforeConstructingRecord() {
+        // Unassigned required fields (row, col, coords) throw MissingPropertyException
+        MissingPropertyException ex1 = assertThrows(MissingPropertyException.class, () ->
+                Cell.builder().row(3).done());
+        assertTrue(ex1.getMessage().contains("col"));
+        assertTrue(ex1.getMessage().contains("coords"));
 
-        assertEquals(0, c1.row);
-        assertEquals(0, c1.col);
-        assertEquals("cell", c1.label);
-        assertEquals(1, c1.weight);
-        assertEquals(10, c1.priority);
-        assertArrayEquals(new int[] { 0, 0 }, c1.coords);
+        // Default no-arg constructor also refuses to construct an incomplete Cell
+        MissingPropertyException ex2 = assertThrows(MissingPropertyException.class, Cell::new);
+        assertTrue(ex2.getMessage().contains("row"));
+        assertTrue(ex2.getMessage().contains("col"));
+
+        // Explicitly setting null on a non-@Nullable reference field throws MissingPropertyException
+        MissingPropertyException ex3 = assertThrows(MissingPropertyException.class, () ->
+                Cell.builder().row(1).col(2).label(null).done());
+        assertTrue(ex3.getMessage().contains("label (null)"));
+
+        // Omitting @Nullable field succeeds with null
+        Cell ok = Cell.builder().row(1).col(2).done();
+        assertNull(ok.code());
+    }
+
+    @Test
+    void defaultConstructorSucceedsWhenDefaultsAndPostBuildSatisfyAllFields() {
+        Counter c1 = new Counter();
+        Counter c2 = new Counter();
+
+        assertEquals(0, c1.count);
+        assertEquals("cnt-0", c1.tag);
+        assertNull(c1.note);
+        assertNotSame(c1.history, c2.history);
+
+        c1.history.add("step1");
+        assertTrue(c2.history.isEmpty());
+    }
+
+    @Test
+    void reusingBuilderProducesIsolatedInstancesAndFreshDefaults() {
+        CellBuilder b = Cell.builder().row(1).col(2);
+        Cell c1 = b.done();
+        Cell c2 = b.col(9).done();
+
+        assertArrayEquals(new int[] { 1, 2 }, c1.coords);
+        assertArrayEquals(new int[] { 1, 9 }, c2.coords);
         assertNotSame(c1.deps, c2.deps);
-
-        c1.deps.add("A");
+        c1.deps.add("only-c1");
         assertTrue(c2.deps.isEmpty());
     }
 
     @Test
     void postBuildValidationRejectsInvalidState() {
         assertThrows(IllegalArgumentException.class, () ->
-                Cell.builder().weight(-5).done());
+                Cell.builder().row(1).col(2).weight(-5).done());
     }
 
     @Test
@@ -173,7 +238,7 @@ class GeneratedRecordTests {
 
         Cell modified = orig.cloneBuilder()
                 .col(9)
-                .coords(null) // let @PostBuild recompute coords from new row/col
+                .coords(null) // let @PostBuild recompute coords from new row/col on the builder
                 .done();
 
         assertEquals(2, modified.row);
@@ -266,8 +331,11 @@ class GeneratedRecordTests {
     void genericSimpleRecordWorks() {
         Box<String> box = Box.<String>builder().value("hello").version(0).done();
         assertEquals("hello", box.value);
-        assertEquals(1, box.version); // adjusted by @PostBuild
+        assertEquals(1, box.version); // adjusted by @PostBuild on BoxBuilder
         assertThrows(IllegalStateException.class, box::hashCode);
+
+        // Missing non-@Nullable generic value throws MissingPropertyException
+        assertThrows(MissingPropertyException.class, () -> Box.<String>builder().done());
 
         IBoxRO<String> frozen = box.freeze();
         assertEquals("hello", frozen.value());
@@ -276,7 +344,7 @@ class GeneratedRecordTests {
     }
 
     @Test
-    void sealedSumTypeWithExhaustiveSwitchPatternMatching() {
+    void sealedSumTypeWithPatternMatching() {
         PendingDeps pending = PendingDeps.builder().done();
         pending.deps.add("A");
         pending.solvedDepsCount++;

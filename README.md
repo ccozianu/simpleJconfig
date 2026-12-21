@@ -1,94 +1,275 @@
-# Simple configuration for Java
+# simpleJconfig — Simple Typed Configuration & Mutable Records for Java
 
-This modest package tries to solve a very simple but very persistent and annoying problem : ***suplying configuration values*** , such as Urls, database passwords and the likes.
+> *If you have a configuration problem and try to solve it with dependency injection (Spring, Guice, etc.), now you're likely to have two problems.*
 
-The astute readers will undoubtedly ask themselves if the author of this package has gone mad, given that many people have solved with everything from old .properties file to XML, Json, Yaml in conjunction with countless and varied frameworks (Spring and Guava being the most popular to claim that they solve this particular problem and many more), dependency injection and the likes. 
+**`simpleJconfig`** is a zero-runtime-dependency Java library for declaring **typed configurations**, **immutable value objects**, and **ergonomic mutable records** as plain Java interfaces — backed by a compile-time **JSR 269 annotation processor** (with a JDK 8+ reflective runtime fallback).
 
-This will be explained in due course. The reason this modest package is being in existence is because the author has had many experiences with most such things and more often than not they end up creating more problems than they are solving. If you have a configuration problem and try to solve it with dependency injection (spring, guava etc), now you're likely to have two problems.
+### Why `simpleJconfig`?
 
-# The contract at first glance.
+- **Zero runtime dependencies** — `simpleJconfig-minimal` compiles cleanly to **JDK 8+** with no third-party jars.
+- **Zero-reflection compile-time codegen** — `@SimpleConfig` and `@SimpleRecord` generate plain, readable, JDK 8+ compatible Java classes (no Lombok compiler hacks, works out of the box in `javac`, Maven, and Eclipse `m2e-apt`).
+- **Named / keyword construction & copy-with-modify** — every config and record gets a fluent keyword builder and `cloneBuilder()` (Java's missing `{ rec with field = newVal }`).
+- **Real Java `default` methods as defaults** — use plain typed Java expressions (even referencing other properties in any order, evaluated safely with cycle detection), plus `@DefaultsToString`, `@DefaultsToInteger`, `@DefaultsToClass`, `@TransformBy`, and `@Derived`.
+- **Ergonomic mutable records (`@SimpleRecord`)** — when Java `record` gets in your way (no defaults, no keyword constructors, `final` fields blocking `cell.solvedDepsCount++`), `@SimpleRecord` gives you direct mutable fields, default constructors, `@PostBuild` hooks, detached immutable `freeze()` snapshots, and **fail-fast `hashCode()`** that throws until frozen.
 
-A configuration is a set of name value pairs, and because we are in Java world we like to thin as a set of ***typed*** name value pairs. In Java we model this with an interface, like in this example :
+---
 
+## 1. `@SimpleConfig` — Zero-Reflection Immutable Configs & Value Objects
+
+### Single-Interface Mode (Recommended)
+
+Declare a single interface with typed getters and Java `default` values:
 
 ```java
-  interface MyDbConfig {
+import me.mywiki.configurator.Derived;
+import me.mywiki.configurator.SimpleConfig;
+
+@SimpleConfig
+public interface MyDbConfig {
     String jdbcUrl();
     String username();
     String password();
-    /**
-     * JDBC api allows customization of connection setting through java.util.Properties to be passed to the driver
-     * when requesting the connextion
-     */
-    Properties extraProperties();
-    
-    // imagine we'll be using some connection pooling library
-    int maxOpenConnections();
-    
-    // optionally, the Config interface may contai
-    // a special method with the following signature, to be explained later
-    MyDbConfiBuilder cloneBuilder()
-  }
+
+    // Real Java default methods act as typed default values (order-independent!)
+    default int maxOpenConnections() { return 10; }
+    default Properties extraProperties() { return new Properties(); }
+
+    // Computed methods excluded from fields, equals, hashCode, and toString
+    @Derived
+    default String summary() { return username() + "@" + jdbcUrl(); }
+
+    // Optional: copy-with-modification support
+    MyDbConfigBuilder cloneBuilder();
+}
 ```
 
-Now if somebody supplies a MyDbConfig object to us, that's all we need to know to connect to a database. So if we have a class MyDbInteractions , all we need to do is ask for that in the constructor
-
-
-```java
-  class MyDbInteractions {
-    private final MyDbConfig dbConfig;
-    MyDbInteractions( MyDbConfig dbConfig_ ) { this.dbConfig = dbConfig_; } // and we're in business
-    // ... 
-  }
-```
-But who's gonna give us those values, somebody needs to gather those values and put them together, and since typical applications have a lot more than 3 config values, we tend to need to use a builder patternt to construct the object that implements the config interface. 
-
-So what is the builder in this case ? Let's declare it as an interface we expect to use to be able to conveniently gather all the values.
+At compile time, `simpleJconfig-processor` generates **`MyDbConfigImpl`** and **`MyDbConfigBuilder`**:
 
 ```java
-   interface MyDbConfigBuilder {
-     MyDbConfigBuilder jdbcUrl(String val_);
-     MyDbConfigBuilder username(String val_);
-     MyDbConfigBuilder password(String val_);
-     MyDbConfigBuilder extraProperties(Properties props);
-     MyDbConfigBuilder maxOpenConnections (int max);
-     
-     MyDbConfig done();
-   }
+MyDbConfig prod = MyDbConfigBuilder.create()
+        .jdbcUrl("jdbc:postgresql://prod-db:5432/app")
+        .username("app_user")
+        .password("secret")
+        .maxOpenConnections(20)
+        .done();
+
+// Copy-with-modification ("rec with { jdbcUrl = ... }")
+MyDbConfig standby = prod.cloneBuilder()
+        .jdbcUrl("jdbc:postgresql://standby-db:5432/app")
+        .done();
 ```
 
-Now, the developer having ***declared*** this ***pair of matching interfaces*** is pretty much done in the sense that the rather boring task of implementing these interfaces is left for the framework. So let's construct a set of configurations:
+### Paired-Interface Mode (Classic Contract)
+
+Prefer separating the reader and builder interfaces (the original `simpleJconfig` design)? Point `@SimpleConfig` at your builder interface and use `Configurator.builderFor(...)`:
 
 ```java
-     class ValidConfigurations {
-        
-        public static PROD_DB_CONFIG = ReflectiveConfigurator.configBuilderFor( MyDbConfig.class, MyDbConfigBuilder.class)
-                                          .jdbcUrl("jdbc:oracle:thin:@//myProdDbServer:1521/orcl")
-                                          .username("blah")
-                                          .password("blah")
-                                          .maxConnections(20)
-                                          .done();
-        public static DEV_DB_CONFIG = ReflectiveConfigurator.configBuilderFor( MyDbConfig.class, MyDbConfigBuilder.class)
-                                          .jdbcUrl("jdbc:oracle:thin:@//localhost:1521/orcl")
-                                          .username("devblah")
-                                          .password("devblah")
-                                          .maxConnections(5)
-                                          .done();                                          
+@SimpleConfig(builder = MyDbConfigBuilder.class)
+public interface MyDbConfig {
+    String jdbcUrl();
+    String username();
+    String password();
+    @DefaultsToInteger(val = 10) int maxOpenConnections();
+    MyDbConfigBuilder cloneBuilder();
+}
 
-        public static PROD_STANDBY_DBCONFIG = 
-                                        PROD_DB_CONFIG.cloneBuilder()
-                                          .jdbcUrl("jdbc:oracle:thin:@//standbyDBserver:1521/orcl")
-                                          .done();                                          
+public interface MyDbConfigBuilder {
+    MyDbConfigBuilder jdbcUrl(String val);
+    MyDbConfigBuilder username(String val);
+    MyDbConfigBuilder password(String val);
+    MyDbConfigBuilder maxOpenConnections(int max);
+    MyDbConfig done();
+}
 
+// Uses generated zero-reflection factory via ClassValue<MethodHandle>,
+// transparently falling back to ReflectiveConfigurator when APT is not used:
+MyDbConfig cfg = Configurator.builderFor(MyDbConfig.class, MyDbConfigBuilder.class)
+        .jdbcUrl("jdbc:postgresql://localhost:5432/dev")
+        .username("dev")
+        .password("dev")
+        .done();
+```
+
+Value transformation functions (`@TransformBy(_fun = MyDecryptor.class)` implementing `Function<T, T>`) let you normalize, trim, or decrypt secrets automatically as values enter the builder.
+
+---
+
+## 2. `@SimpleRecord` — Mutable Records with `freeze()` & Fail-Fast `hashCode()`
+
+Java `record`s are great for pure data tuples, but painful for algorithms and stateful domain objects: no default values, no keyword constructors, no copy-with-modify, and `final` fields mean you can't even write `cell.solvedDepsCount++`.
+
+With `@SimpleRecord`, you declare a read-only interface following the mandatory **`I<Name>RO`** convention:
+
+```java
+import java.util.ArrayList;
+import java.util.List;
+import me.mywiki.configurator.Derived;
+import me.mywiki.configurator.Nullable;
+import me.mywiki.configurator.PostBuild;
+import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToClass;
+import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToInteger;
+import me.mywiki.configurator.SimpleRecord;
+
+@SimpleRecord
+public interface ICellRO {
+    int row();
+    int col();
+    @DefaultsToInteger(val = 1) int weight();
+    @DefaultsToClass(val = ArrayList.class) List<String> deps();
+    default int solvedDepsCount() { return 0; }
+    int[] coords();
+    @Nullable String note(); // explicitly optional/nullable; all other fields must be assigned & non-null
+
+    @Derived
+    default String key() { return row() + ":" + col(); }
+
+    // Optional on the RO interface (always generated on Cell regardless)
+    CellBuilder cloneBuilder();
+    ICellRO freeze();
+
+    // Runs on the partially constructed builder AFTER all defaults are populated,
+    // and BEFORE final completeness/non-null validation constructs Cell!
+    @PostBuild
+    static void init(CellBuilder b) {
+        if ((!b.isCoordsSet() || b.coords() == null) && b.isRowSet() && b.isColSet()) {
+            b.coords(new int[] { b.row(), b.col() });
+        }
     }
-```    
- 
-Note in the code above, the usage of cloneBuilder() which is utilize to "clone" configuration object in order to change only a few parameters.
- 
-*** That's all folks ! *** 
 
-Well not quite, this package has a few extra goodies (like default values, transform functions , such that we do not have to store passwords in clear text as in the contrived example above, to be detailed as the time allows. Plus, there's so,mething to be said about rationale.
+    @PostBuild
+    default void validate() {
+        if (weight() < 0) {
+            throw new IllegalArgumentException("weight must be >= 0");
+        }
+    }
+}
+```
 
-## Rationale
+The processor generates **`Cell`** (implementing `ICellRO`) and **`CellBuilder`**:
 
-The argument elaboration is in the making ...
+```java
+// 1. Keyword construction via builder (illegal states are unrepresentable!)
+//    If any non-@Nullable field is still unassigned or null after defaults + @PostBuild,
+//    done() throws MissingPropertyException BEFORE Cell is ever allocated.
+Cell cell = Cell.builder()
+        .row(3)
+        .col(7)
+        .done();
+
+// 2. Direct mutable field access + record-style getters + void JavaBean setters
+cell.solvedDepsCount++;
+cell.deps.add("upstream");
+cell.setWeight(5);
+assert cell.solvedDepsCount() == 1;
+
+// 3. Copy-with-modification (re-runs @PostBuild on the builder)
+Cell shifted = cell.cloneBuilder().col(8).coords(null).done();
+
+// 4. Fail-fast hashCode() prevents mutable keys in HashSet / HashMap!
+// cell.hashCode(); // -> throws IllegalStateException("Cannot call hashCode() on mutable Cell; call freeze() first")
+
+// 5. Freeze into a detached immutable ICellRO snapshot when you need immutability or hashing
+ICellRO frozen = cell.freeze();          // defensive unmodifiable copies for List/Set/Map & primitive arrays
+Set<ICellRO> visited = new HashSet<>();
+visited.add(frozen);                     // safe! value-based hashCode() & symmetric equals()
+```
+
+*(Note: `new Cell()` is also generated and runs through the exact same validated builder pipeline — succeeding whenever defaults and `@PostBuild` cover all non-`@Nullable` fields, and failing fast with `MissingPropertyException` otherwise.)*
+
+### Algebraic Sum Types with Sealed Interfaces (Java 21+)
+
+Combine `sealed interface` with `@SimpleRecord` on `non-sealed` `I*RO` variants for exhaustive `switch` pattern matching across both mutable and frozen instances:
+
+```java
+public sealed interface CellState permits CellState.ISolvedRO, CellState.IPendingDepsRO {
+
+    @SimpleRecord
+    non-sealed interface ISolvedRO extends CellState {
+        int value();
+    }
+
+    @SimpleRecord
+    non-sealed interface IPendingDepsRO extends CellState {
+        @DefaultsToClass(val = ArrayList.class) List<String> deps();
+        default int solvedDepsCount() { return 0; }
+    }
+}
+
+// Exhaustive switch — no default branch required!
+String describe(CellState state) {
+    return switch (state) {
+        case CellState.ISolvedRO s -> "solved=" + s.value();
+        case CellState.IPendingDepsRO p -> "pending=" + p.solvedDepsCount();
+    };
+}
+```
+
+---
+
+## 3. Artifacts & Maven Setup
+
+`simpleJconfig` is structured as a dual-target Maven reactor so both legacy JDK 8+ projects and modern JDK 17–25+ projects get clean, minimal artifacts:
+
+| Artifact | Target Bytecode | Runtime Dependencies | Use Case |
+| :--- | :--- | :--- | :--- |
+| `me.mywiki:simpleJconfig-minimal` | `--release 8` | **None** | Runtime annotations (`@SimpleConfig`, `@SimpleRecord`, `@PostBuild`, `@Derived`), `Configurator`, and `ReflectiveConfigurator` for JDK 8+ projects (including non-APT usage). |
+| `me.mywiki:simpleJconfig-processor` | `--release 17` *(emits JDK 8+ source)* | **None** | Compile-time JSR 269 annotation processor for `@SimpleConfig` and `@SimpleRecord`. |
+| `me.mywiki:simpleJconfig` (`pom`) | JDK 17+ | `minimal` + `processor` | Convenience bundle combining both modules. |
+| `me.mywiki:simpleJconfig-examples` | `--release 17` | Test-only | End-to-end Maven APT examples & integration tests. |
+
+### Recommended Maven Configuration (Java 17–25+ & Eclipse `m2e-apt`)
+
+> **Java 23+ note:** Starting in JDK 23, `javac` no longer executes annotation processors from the regular classpath implicitly. Declaring `simpleJconfig-processor` inside `<annotationProcessorPaths>` keeps the processor off your runtime classpath and works cleanly across Java 17–25 and Eclipse.
+
+```xml
+<dependencies>
+  <dependency>
+    <groupId>me.mywiki</groupId>
+    <artifactId>simpleJconfig-minimal</artifactId>
+    <version>0.4.0-SNAPSHOT</version>
+  </dependency>
+</dependencies>
+
+<build>
+  <plugins>
+    <plugin>
+      <groupId>org.apache.maven.plugins</groupId>
+      <artifactId>maven-compiler-plugin</artifactId>
+      <version>3.14.0</version>
+      <configuration>
+        <annotationProcessorPaths>
+          <path>
+            <groupId>me.mywiki</groupId>
+            <artifactId>simpleJconfig-processor</artifactId>
+            <version>0.4.0-SNAPSHOT</version>
+          </path>
+        </annotationProcessorPaths>
+      </configuration>
+    </plugin>
+  </plugins>
+</build>
+```
+
+### JDK 8+ Reflective-Only Usage (No Annotation Processing)
+
+If your project runs on Java 8–16 or prefers not to enable APT, depend only on `me.mywiki:simpleJconfig-minimal` and use `ReflectiveConfigurator.configBuilderFor(MyConfig.class, MyConfigBuilder.class)` (or `Configurator.builderFor(...)`).
+
+---
+
+## Building from Source
+
+Requires JDK 17+ and Maven 3.9+:
+
+```bash
+mvn clean test
+```
+
+To install the `0.4.0-SNAPSHOT` artifacts into your local `~/.m2` repository:
+
+```bash
+mvn clean install
+```
+
+## License
+
+[Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt)

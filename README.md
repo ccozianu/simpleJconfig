@@ -1,5 +1,8 @@
 # simpleJconfig — Simple Typed Configuration & Mutable Records for Java
 
+[![Tests](https://github.com/ccozianu/simpleJconfig/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/ccozianu/simpleJconfig/actions/workflows/tests.yml)
+[![Coverage](https://raw.githubusercontent.com/ccozianu/simpleJconfig/badges/coverage.svg)](https://github.com/ccozianu/simpleJconfig/actions/workflows/tests.yml)
+
 > *If you have a configuration problem and try to solve it with dependency injection (Spring, Guice, etc.), now you're likely to have two problems.*
 
 **`simpleJconfig`** is a zero-runtime-dependency Java library for declaring **typed configurations**, **immutable value objects**, and **ergonomic mutable records** as plain Java interfaces — backed by a compile-time **JSR 269 annotation processor** (with a JDK 8+ reflective runtime fallback).

@@ -1,0 +1,164 @@
+name: Tests and coverage
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Build, Unit Tests & Coverage (Java 25)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      # Writes overall and changed-lines coverage numbers into the PR description.
+      pull-requests: write
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Set up JDK 25 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+
+      - name: Run coverage script unit tests
+        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
+
+      - name: Build, test, and generate aggregate JaCoCo coverage
+        run: mvn -B clean verify
+
+      - name: Publish coverage summary and PR diff annotations
+        if: ${{ always() && hashFiles('simpleJconfig-examples/target/site/jacoco-aggregate/jacoco.xml') != '' }}
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+        run: |
+          args=(
+            summary
+            --jacoco-xml simpleJconfig-examples/target/site/jacoco-aggregate/jacoco.xml
+            --repo-root .
+            --summary-file "$GITHUB_STEP_SUMMARY"
+          )
+          if [[ -n "$PR_BASE_SHA" ]]; then
+            args+=(--base-sha "$PR_BASE_SHA" --annotate)
+          fi
+          python3 .github/scripts/coverage_report.py "${args[@]}"
+
+      # Publishes changed-line and overall coverage between marker comments in the
+      # PR description. Fork PRs get a read-only token, so skip editing on forks;
+      # the job summary and uploaded JaCoCo report still carry all numbers.
+      - name: Publish coverage numbers to pull request description
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 .github/scripts/coverage_report.py pr-description \
+            --jacoco-xml simpleJconfig-examples/target/site/jacoco-aggregate/jacoco.xml \
+            --repo-root . \
+            --base-sha "$PR_BASE_SHA"
+
+      - name: Upload JaCoCo aggregate report
+        if: ${{ always() && hashFiles('simpleJconfig-examples/target/site/jacoco-aggregate/jacoco.xml') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: jacoco-coverage
+          path: simpleJconfig-examples/target/site/jacoco-aggregate/
+          if-no-files-found: error
+          retention-days: 30
+
+  # Single stable required status check for GitHub branch protection / rulesets on `main`.
+  ci-gate:
+    name: ci-gate
+    needs: [tests]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require all test jobs to succeed
+        env:
+          TESTS_RESULT: ${{ needs.tests.result }}
+        run: |
+          echo "tests result: $TESTS_RESULT"
+          if [[ "$TESTS_RESULT" != "success" ]]; then
+            echo "ci-gate failed because tests did not succeed ($TESTS_RESULT)." >&2
+            exit 1
+          fi
+
+  publish-coverage-badge:
+    name: Publish coverage badge
+    needs: [tests]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'ccozianu/simpleJconfig'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Check out tested commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Download JaCoCo aggregate report
+        uses: actions/download-artifact@v4
+        with:
+          name: jacoco-coverage
+          path: jacoco-report
+
+      - name: Generate coverage SVG badge
+        run: |
+          python3 .github/scripts/coverage_report.py badge \
+            --jacoco-xml jacoco-report/jacoco.xml \
+            --repo-root . \
+            --output "$RUNNER_TEMP/coverage.svg"
+
+      # Publish coverage.svg on the dedicated `badges` branch using git plumbing so
+      # `main`'s history stays clean and protected.
+      - name: Publish badge to the badges branch without changing main
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          blob=$(git hash-object -w "$RUNNER_TEMP/coverage.svg")
+          parent_args=()
+          if git ls-remote --exit-code origin refs/heads/badges > /dev/null; then
+            git fetch --depth=1 origin refs/heads/badges
+            parent=$(git rev-parse FETCH_HEAD)
+            if [ "$(git rev-parse --verify --quiet "$parent:coverage.svg")" = "$blob" ]; then
+              echo "Coverage badge is already current."
+              exit 0
+            fi
+            parent_args=(-p "$parent")
+          else
+            result=$?
+            if [ "$result" != 2 ]; then exit "$result"; fi
+          fi
+          export GIT_INDEX_FILE="$RUNNER_TEMP/badges-index"
+          if [ "${#parent_args[@]}" -gt 0 ]; then
+            git read-tree "$parent"
+          else
+            git read-tree --empty
+          fi
+          git update-index --add --cacheinfo "100644,$blob,coverage.svg"
+          tree=$(git write-tree)
+          commit=$(git commit-tree "$tree" "${parent_args[@]}" -m "Coverage badge for main at ${GITHUB_SHA::12}")
+          git push origin "$commit:refs/heads/badges"

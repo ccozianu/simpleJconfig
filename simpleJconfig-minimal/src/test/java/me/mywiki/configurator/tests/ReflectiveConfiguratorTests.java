@@ -188,4 +188,35 @@ public class ReflectiveConfiguratorTests {
         assertThat(cfg.host(), is("localhost"));
         assertThat(cfg.port(), is(5432));
     }
+
+    public static interface DistinctConfigA {
+        String name();
+        interface Builder {
+            Builder name(String v);
+            DistinctConfigA done();
+        }
+    }
+
+    public static interface DistinctConfigB {
+        String name();
+        interface Builder {
+            Builder name(String v);
+            DistinctConfigB done();
+        }
+    }
+
+    @Test
+    public void testBuilderObjectMethodsAndCrossTypeEquals() {
+        DistinctConfigA.Builder ba = ReflectiveConfigurator.configBuilderFor(DistinctConfigA.class, DistinctConfigA.Builder.class);
+        assertNotNull(ba.toString());
+        assertTrue(ba.equals(ba));
+        assertFalse(ba.equals(new Object()));
+        ba.hashCode();
+
+        DistinctConfigA a = ba.name("same").done();
+        DistinctConfigB b = ReflectiveConfigurator.configBuilderFor(DistinctConfigB.class, DistinctConfigB.Builder.class)
+                .name("same")
+                .done();
+        assertFalse("Unrelated config interfaces must not be equal", a.equals(b));
+    }
 }

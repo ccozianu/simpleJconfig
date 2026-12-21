@@ -390,4 +390,119 @@ class SimpleRecordProcessorTest {
                 """, List.of("--release", "8", "-Xlint:all,-options,-path,-processing", "-Werror"));
         assertTrue(res.success(), () -> "Release 8 compile errors: " + res.errorMessages());
     }
+
+    @Test
+    void coversRecordAllPrimitivesArraysCustomNamesCollisionsAndMultiRound() throws IOException {
+        CompileResult res = compile("test.AllFeaturesRecordBundle", """
+                package test;
+                import java.util.function.Function;
+                import me.mywiki.configurator.Nullable;
+                import me.mywiki.configurator.PostBuild;
+                import me.mywiki.configurator.ReflectiveConfigurator.TransformBy;
+                import me.mywiki.configurator.SimpleRecord;
+
+                public class AllFeaturesRecordBundle {
+                    public static class ObjFn implements Function<Object, Object> {
+                        public ObjFn() {}
+                        @Override public Object apply(Object o) { return o; }
+                    }
+
+                    @SimpleRecord(name = "CustomChild", builderName = "CustomChildB")
+                    public interface IChildRO {
+                        String id();
+                    }
+
+                    // Multi-round: references generated CustomChild before it exists in round 1
+                    @SimpleRecord
+                    public interface IParentRO {
+                        CustomChild child();
+                        boolean flag();
+                        byte b();
+                        short s();
+                        char c();
+                        long l();
+                        float f();
+                        double d();
+                        String[][] matrix();
+                        @Nullable @TransformBy(_fun = ObjFn.class) String rawNote();
+                        @TransformBy(_fun = ObjFn.class) long rawLong();
+                        default String helper(int x) { return String.valueOf(x); }
+                        @Override String toString();
+                        @Override int hashCode();
+                        @Override boolean equals(Object o);
+                    }
+
+                    @SimpleRecord
+                    public interface IEmptyRO {
+                    }
+                }
+                """, List.of("-Xlint:all,-options,-path,-processing", "-Werror"));
+        assertTrue(res.success(), () -> "Errors: " + res.errorMessages());
+    }
+
+    @Test
+    void coversRecordValidationEdgeErrors() throws IOException {
+        CompileResult badNames = compile("test.INameErrorsRO", """
+                package test;
+                import me.mywiki.configurator.SimpleRecord;
+                public class INameErrorsRO {
+                    @SimpleRecord(name = "class")
+                    public interface IBadCustomNameRO { int x(); }
+
+                    @SimpleRecord(builderName = "123bad")
+                    public interface IBadBuilderNameRO { int x(); }
+
+                    @SimpleRecord(name = "Same", builderName = "Same")
+                    public interface ISameNameRO { int x(); }
+                }
+                """);
+        assertFalse(badNames.success());
+        assertTrue(badNames.hasErrorContaining("not a valid Java identifier"), () -> "Errors: " + badNames.errorMessages());
+        assertTrue(badNames.hasErrorContaining("must differ"), () -> "Errors: " + badNames.errorMessages());
+
+        CompileResult badMembers = compile("test.IBadMembersRO", """
+                package test;
+                import me.mywiki.configurator.Derived;
+                import me.mywiki.configurator.PostBuild;
+                import me.mywiki.configurator.SimpleRecord;
+
+                @SimpleRecord
+                public interface IBadMembersRO {
+                    int x();
+                    default void setX(int v) {}
+                    void badVoid();
+                    String badParam(int a);
+                    @Derived String badDerived();
+                    IBadMembersRO freeze(int a);
+                    BadMembersBuilder cloneBuilder(int a);
+
+                    @PostBuild
+                    default void badDefaultWithArg(BadMembersBuilder b) {}
+
+                    @PostBuild
+                    private static void badPrivateHook(BadMembersBuilder b) {}
+                }
+                """);
+        assertFalse(badMembers.success());
+        assertTrue(badMembers.hasErrorContaining("collides with an existing method"), () -> "Errors: " + badMembers.errorMessages());
+        assertTrue(badMembers.hasErrorContaining("must not return void"), () -> "Errors: " + badMembers.errorMessages());
+        assertTrue(badMembers.hasErrorContaining("must take 0 parameters"), () -> "Errors: " + badMembers.errorMessages());
+        assertTrue(badMembers.hasErrorContaining("@Derived can only be applied to default methods"), () -> "Errors: " + badMembers.errorMessages());
+        assertTrue(badMembers.hasErrorContaining("freeze() must take 0 parameters"), () -> "Errors: " + badMembers.errorMessages());
+        assertTrue(badMembers.hasErrorContaining("cloneBuilder() must take 0 parameters"), () -> "Errors: " + badMembers.errorMessages());
+        assertTrue(badMembers.hasErrorContaining("Default @PostBuild method 'badDefaultWithArg' must take 0 parameters"),
+                () -> "Errors: " + badMembers.errorMessages());
+        assertTrue(badMembers.hasErrorContaining("must not be private"), () -> "Errors: " + badMembers.errorMessages());
+
+        CompileResult unresolved = compile("test.IUnresolvedRecRO", """
+                package test;
+                import me.mywiki.configurator.SimpleRecord;
+                @SimpleRecord
+                public interface IUnresolvedRecRO extends MissingBase {
+                    MissingProp p();
+                }
+                """);
+        assertFalse(unresolved.success());
+        assertTrue(unresolved.hasErrorContaining("Unresolved superinterface"), () -> "Errors: " + unresolved.errorMessages());
+    }
 }

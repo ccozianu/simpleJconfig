@@ -449,4 +449,308 @@ class SimpleConfigProcessorTest {
                 """, List.of("--release", "8"));
         assertTrue(res.success(), () -> "Unexpected --release 8 errors: " + res.errorMessages());
     }
+
+    @Test
+    void coversAllPrimitivesArraysGenericsWildcardsDefaultsTransformsAndInheritance() throws IOException {
+        CompileResult res = compile("test.KitchenSinkConfig", """
+                package test;
+                import java.util.ArrayList;
+                import java.util.List;
+                import java.util.function.Function;
+                import me.mywiki.configurator.Derived;
+                import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToClass;
+                import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToInteger;
+                import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToString;
+                import me.mywiki.configurator.ReflectiveConfigurator.TransformBy;
+                import me.mywiki.configurator.SimpleConfig;
+
+                public class KitchenSinkConfig {
+                    public static class BaseFn implements Function<Object, Object> {
+                        public BaseFn() {}
+                        @Override public Object apply(Object o) { return o; }
+                    }
+                    public static class WildcardFn implements Function<CharSequence, String> {
+                        public WildcardFn() {}
+                        @Override public String apply(CharSequence cs) { return cs == null ? null : cs.toString().trim(); }
+                    }
+                    public static class IntFn implements Function<Integer, Integer> {
+                        public IntFn() {}
+                        @Override public Integer apply(Integer i) { return i + 1; }
+                    }
+
+                    public interface BaseA {
+                        boolean flag();
+                        byte b();
+                        short s();
+                        char c();
+                    }
+                    public interface BaseB extends BaseA {
+                        long l();
+                        float f();
+                        double d();
+                    }
+
+                    @SimpleConfig
+                    public interface FullCfg<A, B extends Number & Comparable<B>> extends BaseA, BaseB {
+                        A first();
+                        B second();
+                        int[] primArr();
+                        String[][] objArr();
+                        List<? extends Number> extWild();
+                        List<? super Integer> supWild();
+                        List<?> unboundedWild();
+
+                        @DefaultsToString(val = "a\\\\b\\"c\\nd\\re\\tf\\bg\\f\\u0001")
+                        String escaped();
+
+                        @DefaultsToInteger(val = 42)
+                        Integer boxedInt();
+
+                        @DefaultsToClass(val = ArrayList.class)
+                        List<String> items();
+
+                        @TransformBy(_fun = BaseFn.class)
+                        String rawTransformed();
+
+                        @TransformBy(_fun = WildcardFn.class)
+                        String typedTransformed();
+
+                        @TransformBy(_fun = IntFn.class)
+                        int boxedTransformed();
+
+                        @TransformBy(_fun = BaseFn.class)
+                        long primObjectCast();
+
+                        @Derived
+                        default String label() { return escaped() + ":" + boxedInt(); }
+
+                        default String helper(int x, String y) { return y + x; }
+                        default FullCfg<A, B> from(FullCfg<A, B> other) { return other; }
+                        String builder();
+                        String create();
+
+                        @Override String toString();
+                        @Override int hashCode();
+                        @Override boolean equals(Object o);
+
+                        KitchenSinkConfig_FullCfgBuilder<A, B> cloneBuilder();
+                    }
+
+                    @SimpleConfig
+                    public interface EmptyCfg {
+                    }
+                }
+                """, List.of("-Xlint:all,-options,-path,-processing", "-Werror"));
+        assertTrue(res.success(), () -> "Errors: " + res.errorMessages());
+    }
+
+    @Test
+    void coversPairedModeValidationErrors() throws IOException {
+        CompileResult combo = compile("test.ComboErr", """
+                package test;
+                import me.mywiki.configurator.SimpleConfig;
+                public class ComboErr {
+                    public interface B { C done(); }
+                    @SimpleConfig(builder = B.class, builderName = "CustomB")
+                    public interface C {}
+                }
+                """);
+        assertFalse(combo.success());
+        assertTrue(combo.hasErrorContaining("cannot be combined"), () -> "Errors: " + combo.errorMessages());
+
+        CompileResult notIface = compile("test.NotIfaceB", """
+                package test;
+                import me.mywiki.configurator.SimpleConfig;
+                public class NotIfaceB {
+                    public static class B {}
+                    @SimpleConfig(builder = B.class)
+                    public interface C {}
+                }
+                """);
+        assertFalse(notIface.success());
+        assertTrue(notIface.hasErrorContaining("must be an interface"), () -> "Errors: " + notIface.errorMessages());
+
+        CompileResult privBuilder = compile("test.PrivB", """
+                package test;
+                import me.mywiki.configurator.SimpleConfig;
+                public class PrivB {
+                    private interface B { C done(); }
+                    @SimpleConfig(builder = B.class)
+                    public interface C {}
+                }
+                """);
+        assertFalse(privBuilder.success());
+        assertTrue(privBuilder.hasErrorContaining("must not be private"), () -> "Errors: " + privBuilder.errorMessages());
+
+        CompileResult tpMismatch = compile("test.TpMismatch", """
+                package test;
+                import me.mywiki.configurator.SimpleConfig;
+                public class TpMismatch {
+                    public interface B { C<?> done(); }
+                    @SimpleConfig(builder = B.class)
+                    public interface C<T> { T v(); }
+                }
+                """);
+        assertFalse(tpMismatch.success());
+        assertTrue(tpMismatch.hasErrorContaining("same number of type parameters"), () -> "Errors: " + tpMismatch.errorMessages());
+
+        CompileResult badMethods = compile("test.BadBuilderMethods", """
+                package test;
+                import me.mywiki.configurator.SimpleConfig;
+                public class BadBuilderMethods {
+                    public interface B {
+                        B a(String x, String y);
+                        String b(String x);
+                        B extra(String x);
+                        String done(int bogus);
+                        default void helper() {}
+                        @Override String toString();
+                    }
+                    @SimpleConfig(builder = B.class)
+                    public interface C {
+                        String a();
+                        String b();
+                        String missing();
+                    }
+                }
+                """);
+        assertFalse(badMethods.success());
+        assertTrue(badMethods.hasErrorContaining("must take exactly 1 parameter"), () -> "Errors: " + badMethods.errorMessages());
+        assertTrue(badMethods.hasErrorContaining("Builder setter 'b' must return"), () -> "Errors: " + badMethods.errorMessages());
+        assertTrue(badMethods.hasErrorContaining("has no matching property"), () -> "Errors: " + badMethods.errorMessages());
+        assertTrue(badMethods.hasErrorContaining("Builder done() must take 0 parameters"), () -> "Errors: " + badMethods.errorMessages());
+        assertTrue(badMethods.hasErrorContaining("Builder done() must return"), () -> "Errors: " + badMethods.errorMessages());
+        assertTrue(badMethods.hasErrorContaining("missing setter for property 'missing'"), () -> "Errors: " + badMethods.errorMessages());
+
+        CompileResult badPairedClone = compile("test.BadPairedClone", """
+                package test;
+                import me.mywiki.configurator.SimpleConfig;
+                public class BadPairedClone {
+                    public interface B { B a(String x); C done(); }
+                    @SimpleConfig(builder = B.class)
+                    public interface C {
+                        String a();
+                        String cloneBuilder();
+                    }
+                }
+                """);
+        assertFalse(badPairedClone.success());
+        assertTrue(badPairedClone.hasErrorContaining("cloneBuilder() must return"), () -> "Errors: " + badPairedClone.errorMessages());
+
+        CompileResult missingDone = compile("test.MissingDone", """
+                package test;
+                import me.mywiki.configurator.SimpleConfig;
+                public class MissingDone {
+                    public interface B { B a(String x); }
+                    @SimpleConfig(builder = B.class)
+                    public interface C { String a(); }
+                }
+                """);
+        assertFalse(missingDone.success());
+        assertTrue(missingDone.hasErrorContaining("must declare"), () -> "Errors: " + missingDone.errorMessages());
+    }
+
+    @Test
+    void coversDefaultsAndTransformValidationErrors() throws IOException {
+        CompileResult badDefaults = compile("test.BadDefaults", """
+                package test;
+                import java.util.List;
+                import java.util.Map;
+                import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToClass;
+                import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToInteger;
+                import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToString;
+                import me.mywiki.configurator.SimpleConfig;
+
+                public class BadDefaults {
+                    public abstract static class AbsList {}
+                    public static class NoNoArg { public NoNoArg(int x) {} }
+                    public class NonStaticInner { public NonStaticInner() {} }
+                    public static class WrongGeneric<A, B> {}
+
+                    @SimpleConfig
+                    public interface C {
+                        @DefaultsToClass(val = AbsList.class) AbsList a();
+                        @DefaultsToClass(val = NoNoArg.class) NoNoArg b();
+                        @DefaultsToClass(val = NonStaticInner.class) NonStaticInner c();
+                        @DefaultsToClass(val = String.class) Integer d();
+                        @DefaultsToClass(val = WrongGeneric.class) List<String> e();
+                        @DefaultsToClass(val = WrongGeneric.class) String f();
+                        @DefaultsToString(val = "x") @DefaultsToInteger(val = 1) String g();
+                        @DefaultsToString(val = "x") default String h() { return "y"; }
+                    }
+                }
+                """);
+        assertFalse(badDefaults.success());
+        assertTrue(badDefaults.hasErrorContaining("must be a concrete class"), () -> "Errors: " + badDefaults.errorMessages());
+        assertTrue(badDefaults.hasErrorContaining("accessible no-arg constructor"), () -> "Errors: " + badDefaults.errorMessages());
+        assertTrue(badDefaults.hasErrorContaining("not safely assignable"), () -> "Errors: " + badDefaults.errorMessages());
+        assertTrue(badDefaults.hasErrorContaining("at most one @DefaultsTo*"), () -> "Errors: " + badDefaults.errorMessages());
+        assertTrue(badDefaults.hasErrorContaining("cannot combine a default method"), () -> "Errors: " + badDefaults.errorMessages());
+
+        CompileResult badTransforms = compile("test.BadTransforms", """
+                package test;
+                import java.util.function.Function;
+                import me.mywiki.configurator.ReflectiveConfigurator.TransformBy;
+                import me.mywiki.configurator.SimpleConfig;
+
+                public class BadTransforms {
+                    public abstract static class AbsFn implements Function<String, String> {}
+                    public static class GenericFn<T> implements Function<T, T> {
+                        public GenericFn() {}
+                        @Override public T apply(T t) { return t; }
+                    }
+                    public static class PrivateCtorFn implements Function<String, String> {
+                        private PrivateCtorFn() {}
+                        @Override public String apply(String s) { return s; }
+                    }
+                    public static class WrongInFn implements Function<Integer, String> {
+                        public WrongInFn() {}
+                        @Override public String apply(Integer i) { return String.valueOf(i); }
+                    }
+                    public static class WrongOutFn implements Function<String, Integer> {
+                        public WrongOutFn() {}
+                        @Override public Integer apply(String s) { return 0; }
+                    }
+
+                    @SimpleConfig
+                    public interface C {
+                        @TransformBy(_fun = AbsFn.class) String a();
+                        @TransformBy(_fun = PrivateCtorFn.class) String c();
+                        @TransformBy(_fun = WrongInFn.class) String d();
+                        @TransformBy(_fun = WrongOutFn.class) String e();
+                    }
+                }
+                """);
+        assertFalse(badTransforms.success());
+        assertTrue(badTransforms.hasErrorContaining("must be a concrete class"), () -> "Errors: " + badTransforms.errorMessages());
+        assertTrue(badTransforms.hasErrorContaining("accessible no-arg constructor"), () -> "Errors: " + badTransforms.errorMessages());
+        assertTrue(badTransforms.hasErrorContaining("does not accept property type"), () -> "Errors: " + badTransforms.errorMessages());
+        assertTrue(badTransforms.hasErrorContaining("is not assignable to property type"), () -> "Errors: " + badTransforms.errorMessages());
+    }
+
+    @Test
+    void coversUnresolvedTypesAndCloneParamErrors() throws IOException {
+        CompileResult unresolved = compile("test.UnresolvedCfg", """
+                package test;
+                import me.mywiki.configurator.SimpleConfig;
+                @SimpleConfig
+                public interface UnresolvedCfg extends MissingSuper {
+                    MissingType prop();
+                }
+                """);
+        assertFalse(unresolved.success());
+        assertTrue(unresolved.hasErrorContaining("Unresolved superinterface"), () -> "Errors: " + unresolved.errorMessages());
+
+        CompileResult badClone = compile("test.BadCloneParam", """
+                package test;
+                import me.mywiki.configurator.SimpleConfig;
+                @SimpleConfig
+                public interface BadCloneParam {
+                    String a();
+                    BadCloneParamBuilder cloneBuilder(int bad);
+                }
+                """);
+        assertFalse(badClone.success());
+        assertTrue(badClone.hasErrorContaining("cloneBuilder() must take 0 parameters"), () -> "Errors: " + badClone.errorMessages());
+    }
 }

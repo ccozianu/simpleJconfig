@@ -19,6 +19,11 @@
       <groupId>me.mywiki</groupId>
       <artifactId>simpleJconfig-minimal</artifactId>
     </dependency>
+    <!-- Compile-scoped dependency in this internal examples module so jacoco:report-aggregate includes processor coverage too -->
+    <dependency>
+      <groupId>me.mywiki</groupId>
+      <artifactId>simpleJconfig-processor</artifactId>
+    </dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>
       <artifactId>junit-jupiter</artifactId>
@@ -40,6 +45,19 @@
             </path>
           </annotationProcessorPaths>
         </configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.jacoco</groupId>
+        <artifactId>jacoco-maven-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>report-aggregate</id>
+            <phase>verify</phase>
+            <goals>
+              <goal>report-aggregate</goal>
+            </goals>
+          </execution>
+        </executions>
       </plugin>
     </plugins>
   </build>

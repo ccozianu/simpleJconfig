@@ -2,4 +2,7 @@
 .apt_generated_tests/
 target/
 .classpath
+.project
+.factorypath
 .settings/
+__pycache__/

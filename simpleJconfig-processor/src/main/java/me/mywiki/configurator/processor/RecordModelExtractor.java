@@ -22,7 +22,6 @@ import javax.lang.model.type.TypeMirror;
 import javax.lang.model.util.Elements;
 import javax.lang.model.util.Types;
 
-import me.mywiki.configurator.PostBuild;
 import me.mywiki.configurator.SimpleRecord;
 
 /**
@@ -45,7 +44,6 @@ final class RecordModelExtractor {
     }
 
     private static final String SIMPLE_RECORD_FQCN = SimpleRecord.class.getCanonicalName();
-    private static final String POST_BUILD_FQCN = PostBuild.class.getCanonicalName();
 
     private final ProcessorSupport support;
     private final Types types;
@@ -126,7 +124,7 @@ final class RecordModelExtractor {
         TypeMirror erasedRoType = types.erasure(roDeclaredType);
 
         List<ExecutableElement> instanceMethods = support.collectInterfaceMethods(roElement);
-        List<ExecutableElement> postBuildCandidates = collectPostBuildMethods(roElement);
+        List<ExecutableElement> postBuildCandidates = support.collectPostBuildMethods(roElement);
 
         boolean hasErrors = false;
         boolean declaresCloneBuilder = false;
@@ -304,7 +302,7 @@ final class RecordModelExtractor {
                 continue;
             }
 
-            boolean nullable = isNullableProperty(method, propType);
+            boolean nullable = ProcessorSupport.isNullableProperty(method, propType);
             if (nullable && propType.getKind().isPrimitive()) {
                 support.error(method, "@Nullable cannot be applied to primitive property '" + mName + "'");
                 hasErrors = true;
@@ -316,7 +314,7 @@ final class RecordModelExtractor {
             }
 
             String setterName = javaBeanSetterName(mName);
-            String isSetName = isSetMethodName(mName);
+            String isSetName = ProcessorSupport.isSetMethodName(mName);
             if (!usedSetterNames.add(setterName)) {
                 support.error(method, "Property '" + mName + "' produces duplicate JavaBean setter name '" + setterName + "'");
                 hasErrors = true;
@@ -396,20 +394,6 @@ final class RecordModelExtractor {
                 roElement));
     }
 
-    private static boolean isNullableProperty(ExecutableElement method, TypeMirror propType) {
-        for (AnnotationMirror am : method.getAnnotationMirrors()) {
-            if ("Nullable".equals(am.getAnnotationType().asElement().getSimpleName().toString())) {
-                return true;
-            }
-        }
-        for (AnnotationMirror am : propType.getAnnotationMirrors()) {
-            if ("Nullable".equals(am.getAnnotationType().asElement().getSimpleName().toString())) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private static RecordModel.FreezeCopyKind determineFreezeCopyKind(TypeMirror propType, boolean isPrimitiveArray) {
         if (isPrimitiveArray) {
             return RecordModel.FreezeCopyKind.PRIMITIVE_ARRAY;
@@ -434,38 +418,5 @@ final class RecordModelExtractor {
 
     private static String javaBeanSetterName(String propName) {
         return "set" + Character.toUpperCase(propName.charAt(0)) + propName.substring(1);
-    }
-
-    private static String isSetMethodName(String propName) {
-        return "is" + Character.toUpperCase(propName.charAt(0)) + propName.substring(1) + "Set";
-    }
-
-    private List<ExecutableElement> collectPostBuildMethods(TypeElement iface) {
-        List<ExecutableElement> out = new ArrayList<>();
-        collectPostBuildMethodsRecursive(iface, new LinkedHashSet<>(), out);
-        return out;
-    }
-
-    private void collectPostBuildMethodsRecursive(
-            TypeElement currentIface,
-            Set<TypeElement> visited,
-            List<ExecutableElement> out) {
-        if (!visited.add(currentIface)) {
-            return;
-        }
-        for (TypeMirror superIface : currentIface.getInterfaces()) {
-            if (superIface.getKind() == TypeKind.DECLARED
-                    && ((DeclaredType) superIface).asElement() instanceof TypeElement te) {
-                collectPostBuildMethodsRecursive(te, visited, out);
-            }
-        }
-        for (Element enclosed : currentIface.getEnclosedElements()) {
-            if (enclosed.getKind() == ElementKind.METHOD) {
-                ExecutableElement method = (ExecutableElement) enclosed;
-                if (support.findAnnotation(method, POST_BUILD_FQCN) != null) {
-                    out.add(method);
-                }
-            }
-        }
     }
 }

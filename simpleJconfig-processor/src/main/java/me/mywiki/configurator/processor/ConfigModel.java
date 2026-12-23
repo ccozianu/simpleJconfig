@@ -23,11 +23,13 @@ final class ConfigModel {
 
     record PropertyModel(
             String name,
+            String isSetName,
             TypeMirror type,
             String typeSource,
             TypeKind typeKind,
             boolean isArray,
             boolean isPrimitiveArray,
+            boolean nullable,
             DefaultKind defaultKind,
             String defaultLiteral,
             boolean defaultClassGeneric,
@@ -35,7 +37,7 @@ final class ConfigModel {
             boolean transformerNeedsCast) {
 
         boolean isRequired() {
-            return defaultKind == DefaultKind.NONE;
+            return defaultKind == DefaultKind.NONE && !nullable;
         }
     }
 
@@ -44,6 +46,7 @@ final class ConfigModel {
     final String configSimpleDisplayName;
     final String flatBaseName;
     final String implSimpleName;
+    final boolean conventionMode;
     final boolean isPublic;
     final boolean pairedMode;
     final String builderSimpleName;
@@ -53,6 +56,7 @@ final class ConfigModel {
     final boolean hasFromCollisionOnBuilder;
     final List<TypeParam> typeParams;
     final List<PropertyModel> properties;
+    final List<RecordModel.PostBuildHook> postBuildHooks;
     final TypeElement configElement;
     final TypeElement pairedBuilderElement;
 
@@ -62,6 +66,7 @@ final class ConfigModel {
             String configSimpleDisplayName,
             String flatBaseName,
             String implSimpleName,
+            boolean conventionMode,
             boolean isPublic,
             boolean pairedMode,
             String builderSimpleName,
@@ -71,6 +76,7 @@ final class ConfigModel {
             boolean hasFromCollisionOnBuilder,
             List<TypeParam> typeParams,
             List<PropertyModel> properties,
+            List<RecordModel.PostBuildHook> postBuildHooks,
             TypeElement configElement,
             TypeElement pairedBuilderElement) {
         this.packageName = packageName;
@@ -78,6 +84,7 @@ final class ConfigModel {
         this.configSimpleDisplayName = configSimpleDisplayName;
         this.flatBaseName = flatBaseName;
         this.implSimpleName = implSimpleName;
+        this.conventionMode = conventionMode;
         this.isPublic = isPublic;
         this.pairedMode = pairedMode;
         this.builderSimpleName = builderSimpleName;
@@ -87,6 +94,7 @@ final class ConfigModel {
         this.hasFromCollisionOnBuilder = hasFromCollisionOnBuilder;
         this.typeParams = List.copyOf(typeParams);
         this.properties = List.copyOf(properties);
+        this.postBuildHooks = List.copyOf(postBuildHooks);
         this.configElement = configElement;
         this.pairedBuilderElement = pairedBuilderElement;
     }
@@ -138,6 +146,10 @@ final class ConfigModel {
 
     String configTypeRef() {
         return configQualifiedName + typeParamArgs();
+    }
+
+    String implTypeRef() {
+        return implSimpleName + typeParamArgs();
     }
 
     String builderTypeRef() {

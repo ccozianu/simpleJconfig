@@ -17,21 +17,24 @@
 
 ---
 
-## 1. `@SimpleConfig` — Zero-Reflection Immutable Configs & Value Objects
+## 1. `@SimpleConfig` — Zero-Reflection Immutable (Read-Only) Objects
 
-### Single-Interface Mode (Recommended)
+### Convention Mode (`I<Name>RO` or `I<Name>` -> `<Name>.builder()`, Recommended)
 
-Declare a single interface with typed getters and Java `default` values:
+Declare a read-only interface prefixed with `I` (or `I...RO`, symmetric with `@SimpleRecord`):
 
 ```java
 import me.mywiki.configurator.Derived;
+import me.mywiki.configurator.Nullable;
+import me.mywiki.configurator.PostBuild;
 import me.mywiki.configurator.SimpleConfig;
 
 @SimpleConfig
-public interface MyDbConfig {
+public interface IMyDbConfigRO { // or IMyDbConfig
     String jdbcUrl();
     String username();
     String password();
+    @Nullable String replicaGroup();
 
     // Real Java default methods act as typed default values (order-independent!)
     default int maxOpenConnections() { return 10; }
@@ -41,26 +44,32 @@ public interface MyDbConfig {
     @Derived
     default String summary() { return username() + "@" + jdbcUrl(); }
 
-    // Optional: copy-with-modification support
-    MyDbConfigBuilder cloneBuilder();
+    @PostBuild
+    default void validate() {
+        if (maxOpenConnections() <= 0) {
+            throw new IllegalArgumentException("maxOpenConnections must be > 0");
+        }
+    }
 }
 ```
 
-At compile time, `simpleJconfig-processor` generates **`MyDbConfigImpl`** and **`MyDbConfigBuilder`**:
+At compile time, `simpleJconfig-processor` generates the immutable **`MyDbConfig`** class (even when nested inside an outer class — no ugly `Outer_` or `Impl` suffix!) and **`MyDbConfigBuilder`**:
 
 ```java
-MyDbConfig prod = MyDbConfigBuilder.create()
+MyDbConfig prod = MyDbConfig.builder()
         .jdbcUrl("jdbc:postgresql://prod-db:5432/app")
         .username("app_user")
         .password("secret")
         .maxOpenConnections(20)
         .done();
 
-// Copy-with-modification ("rec with { jdbcUrl = ... }")
+// Copy-with-modification ("rec with { jdbcUrl = ... }") — always available on MyDbConfig!
 MyDbConfig standby = prod.cloneBuilder()
         .jdbcUrl("jdbc:postgresql://standby-db:5432/app")
         .done();
 ```
+
+*(Note: `@SimpleConfig` and `@SimpleRecord` share the exact same builder, default, `@Nullable`, `@Derived`, `@TransformBy`, and `@PostBuild` pipeline — the only difference is that `@SimpleConfig` produces a **read-only** immutable object while `@SimpleRecord` enforces `I<Name>RO` and produces a **variable** mutable object with `freeze()` and fail-fast `hashCode()`. Legacy `@SimpleConfig` interfaces without an `I<Upper>` prefix continue generating `<FlatName>Impl` and `<FlatName>Builder` for full backward compatibility.)*
 
 ### Paired-Interface Mode (Classic Contract)
 

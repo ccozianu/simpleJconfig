@@ -18,6 +18,8 @@ import org.junit.jupiter.api.Test;
 
 import me.mywiki.configurator.Configurator;
 import me.mywiki.configurator.Derived;
+import me.mywiki.configurator.Nullable;
+import me.mywiki.configurator.PostBuild;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToClass;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToInteger;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToString;
@@ -380,5 +382,73 @@ class GeneratedConfigTests {
         SelfFromConfig cloned = child.cloneBuilder().name("child2").done();
         assertEquals("child2", cloned.name());
         assertEquals(root, cloned.from());
+    }
+
+    // 10. Unified I<Name>RO / I<Name> convention: generates SolvingContext with SolvingContext.builder()
+    @SimpleConfig
+    public interface ISolvingContextRO {
+        @DefaultsToClass(val = ArrayList.class)
+        List<String> steps();
+
+        String target();
+
+        @Nullable
+        String hint();
+
+        int limit();
+
+        @Derived
+        default String label() {
+            return target() + ":" + limit();
+        }
+
+        @PostBuild
+        static void init(SolvingContextBuilder b) {
+            if (!b.isLimitSet()) {
+                b.limit(50);
+            }
+        }
+
+        @PostBuild
+        default void validate() {
+            if (limit() <= 0) {
+                throw new IllegalArgumentException("limit must be positive");
+            }
+        }
+    }
+
+    @SimpleConfig
+    public interface IEndpoint {
+        String host();
+        default int port() { return 443; }
+    }
+
+    @Test
+    void conventionConfigGeneratesCleanReadonlyClassWithBuilderNullableAndPostBuild() {
+        SolvingContext ctx = SolvingContext.builder()
+                .target("SHOVEL")
+                .done();
+
+        assertEquals("SHOVEL", ctx.target());
+        assertEquals(50, ctx.limit());
+        assertEquals(null, ctx.hint());
+        assertEquals("SHOVEL:50", ctx.label());
+        assertTrue(ctx.steps().isEmpty());
+        assertTrue(ctx.toString().startsWith("SolvingContext{"));
+
+        // cloneBuilder() is always generated even without declaring it on ISolvingContextRO
+        SolvingContext next = ctx.cloneBuilder().limit(99).hint("north").done();
+        assertEquals(99, next.limit());
+        assertEquals("north", next.hint());
+        assertEquals(50, ctx.limit());
+
+        // I<Name> (without RO suffix) also generates Endpoint.builder()
+        Endpoint ep = Endpoint.builder().host("example.org").done();
+        assertEquals("example.org", ep.host());
+        assertEquals(443, ep.port());
+
+        // Non-@Nullable required reference property rejects null; @PostBuild validate rejects invalid limit
+        assertThrows(MissingPropertyException.class, () -> SolvingContext.builder().target(null).done());
+        assertThrows(IllegalArgumentException.class, () -> SolvingContext.builder().target("X").limit(-1).done());
     }
 }

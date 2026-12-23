@@ -12,6 +12,7 @@ import javax.lang.model.element.AnnotationMirror;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
+import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.element.TypeParameterElement;
 import javax.lang.model.type.ArrayType;
@@ -82,10 +83,11 @@ final class ModelExtractor {
 
         String packageName = support.packageOf(configElement);
         String configQualifiedName = configElement.getQualifiedName().toString();
+        String ifaceSimpleName = configElement.getSimpleName().toString();
         String flatBaseName = computeFlatName(configElement);
-        String implSimpleName = flatBaseName + "Impl";
 
         AnnotationMirror simpleConfigMirror = support.findAnnotation(configElement, SIMPLE_CONFIG_FQCN);
+        String customName = support.getStringAttribute(simpleConfigMirror, "name");
         TypeMirror builderClassMirror = support.getTypeMirrorAttribute(simpleConfigMirror, "builder");
         String customBuilderName = support.getStringAttribute(simpleConfigMirror, "builderName");
 
@@ -95,6 +97,30 @@ final class ModelExtractor {
             }
             support.error(configElement, "Unresolved @SimpleConfig builder type: " + builderClassMirror);
             return ExtractionResult.error();
+        }
+
+        String derivedConventionName = ProcessorSupport.deriveConventionClassName(ifaceSimpleName);
+        boolean conventionMode;
+        String implSimpleName;
+        if (customName != null && !customName.isEmpty()) {
+            if (!SourceVersion.isIdentifier(customName) || SourceVersion.isKeyword(customName)) {
+                support.error(configElement, "@SimpleConfig name '" + customName + "' is not a valid Java identifier");
+                return ExtractionResult.error();
+            }
+            if (customName.equals(ifaceSimpleName)) {
+                support.error(configElement, "@SimpleConfig generated class name '" + customName
+                        + "' collides with the interface name; name the interface 'I" + customName
+                        + "' or 'I" + customName + "RO'");
+                return ExtractionResult.error();
+            }
+            implSimpleName = customName;
+            conventionMode = true;
+        } else if (derivedConventionName != null) {
+            implSimpleName = derivedConventionName;
+            conventionMode = true;
+        } else {
+            implSimpleName = flatBaseName + "Impl";
+            conventionMode = false;
         }
 
         boolean pairedMode = builderClassMirror != null && !support.isVoidType(builderClassMirror);
@@ -143,8 +169,15 @@ final class ModelExtractor {
                 return ExtractionResult.error();
             }
             builderSimpleName = customBuilderName;
+        } else if (conventionMode) {
+            builderSimpleName = implSimpleName + "Builder";
         } else {
             builderSimpleName = flatBaseName + "Builder";
+        }
+
+        if (!pairedMode && implSimpleName.equals(builderSimpleName)) {
+            support.error(configElement, "@SimpleConfig class name and builder name must differ: '" + implSimpleName + "'");
+            return ExtractionResult.error();
         }
 
         List<ConfigModel.TypeParam> typeParams = support.extractTypeParams(configElement);
@@ -152,6 +185,74 @@ final class ModelExtractor {
         TypeMirror erasedConfigType = types.erasure(configDeclaredType);
 
         List<ExecutableElement> readerMethods = support.collectInterfaceMethods(configElement);
+        List<ExecutableElement> postBuildCandidates = support.collectPostBuildMethods(configElement);
+
+        // Validate @PostBuild hooks (both 1-arg static builder hooks and 0-arg default validation hooks).
+        List<RecordModel.PostBuildHook> postBuildHooks = new ArrayList<>();
+        Set<ExecutableElement> seenPostBuildElements = new LinkedHashSet<>();
+        for (ExecutableElement hookMethod : postBuildCandidates) {
+            seenPostBuildElements.add(hookMethod);
+            Set<Modifier> mods = hookMethod.getModifiers();
+            boolean isStatic = mods.contains(Modifier.STATIC);
+            boolean isDefault = hookMethod.isDefault();
+            String hName = hookMethod.getSimpleName().toString();
+            String expectedBuilderDisplay = pairedMode
+                    ? ProcessorSupport.formatType(pairedBuilderType)
+                    : builderSimpleName + ProcessorSupport.formatTypeArgs(typeParams);
+
+            if (mods.contains(Modifier.PRIVATE)) {
+                support.error(hookMethod, "@PostBuild method '" + hName + "' must not be private");
+                hasErrors = true;
+                continue;
+            }
+            if (!isStatic && !isDefault) {
+                support.error(hookMethod, "@PostBuild method '" + hName + "' must be either static (taking "
+                        + expectedBuilderDisplay + ") or default (0 parameters)");
+                hasErrors = true;
+                continue;
+            }
+            if (hookMethod.getReturnType().getKind() != TypeKind.VOID) {
+                support.error(hookMethod, "@PostBuild method '" + hName + "' must return void");
+                hasErrors = true;
+                continue;
+            }
+
+            int pCount = hookMethod.getParameters().size();
+            if (isStatic) {
+                if (pCount != 1) {
+                    support.error(hookMethod, "Static @PostBuild method '" + hName + "' must take 1 parameter of type "
+                            + expectedBuilderDisplay);
+                    hasErrors = true;
+                    continue;
+                }
+                TypeMirror paramType = hookMethod.getParameters().get(0).asType();
+                boolean matchesBuilder = pairedMode
+                        ? matchesPairedBuilderHookParam(paramType, pairedBuilderElement, hookMethod, typeParams)
+                        : support.matchesGeneratedType(paramType, packageName, builderSimpleName, configElement, hookMethod, typeParams);
+                if (!matchesBuilder) {
+                    support.error(hookMethod, "Static @PostBuild method '" + hName + "' parameter must be "
+                            + expectedBuilderDisplay
+                            + " (acts on the partially constructed builder, not the constructed object), got "
+                            + ProcessorSupport.formatType(paramType));
+                    hasErrors = true;
+                    continue;
+                }
+                TypeElement declaringIface = (TypeElement) hookMethod.getEnclosingElement();
+                postBuildHooks.add(new RecordModel.PostBuildHook(
+                        declaringIface.getQualifiedName().toString(), hName, true));
+            } else {
+                if (pCount != 0) {
+                    support.error(hookMethod, "Default @PostBuild method '" + hName
+                            + "' must take 0 parameters (to initialize builder fields, use a static @PostBuild method taking "
+                            + expectedBuilderDisplay + ")");
+                    hasErrors = true;
+                    continue;
+                }
+                TypeElement declaringIface = (TypeElement) hookMethod.getEnclosingElement();
+                postBuildHooks.add(new RecordModel.PostBuildHook(
+                        declaringIface.getQualifiedName().toString(), hName, false));
+            }
+        }
 
         boolean hasCloneBuilder = false;
         boolean hasFromCollisionOnImpl = false;
@@ -159,13 +260,13 @@ final class ModelExtractor {
         Map<String, ConfigModel.PropertyModel> properties = new LinkedHashMap<>();
 
         for (ExecutableElement method : readerMethods) {
+            if (seenPostBuildElements.contains(method) || support.isObjectContractMethod(method)) {
+                continue;
+            }
+
             String mName = method.getSimpleName().toString();
             int paramCount = method.getParameters().size();
             boolean isDefault = method.isDefault();
-
-            if (support.isObjectContractMethod(method)) {
-                continue;
-            }
 
             if (mName.equals("from") && paramCount == 1) {
                 ExecutableType resolvedFrom = (ExecutableType) types.asMemberOf(configDeclaredType, method);
@@ -174,14 +275,8 @@ final class ModelExtractor {
                 }
             }
 
-            if (mName.equals("done") && paramCount == 0) {
-                support.error(method, "Property name 'done' is reserved for the builder terminator method");
-                hasErrors = true;
-                continue;
-            }
-
-            if (mName.equals("__newBuilder") && paramCount == 0) {
-                support.error(method, "Property name '__newBuilder' is reserved for internal factory binding");
+            if ((mName.equals("done") || mName.equals("__newBuilder") || mName.equals("__create")) && paramCount == 0) {
+                support.error(method, "Property name '" + mName + "' is reserved for generated builder/factory methods");
                 hasErrors = true;
                 continue;
             }
@@ -244,6 +339,13 @@ final class ModelExtractor {
                 continue;
             }
 
+            boolean nullable = ProcessorSupport.isNullableProperty(method, propType);
+            if (nullable && propType.getKind().isPrimitive()) {
+                support.error(method, "@Nullable cannot be applied to primitive property '" + mName + "'");
+                hasErrors = true;
+                continue;
+            }
+
             if (mName.equals("from") && types.isSameType(types.erasure(propType), erasedConfigType)) {
                 hasFromCollisionOnBuilder = true;
             }
@@ -273,11 +375,13 @@ final class ModelExtractor {
 
             properties.put(mName, new ConfigModel.PropertyModel(
                     mName,
+                    ProcessorSupport.isSetMethodName(mName),
                     propType,
                     ProcessorSupport.formatType(propType),
                     propType.getKind(),
                     isArray,
                     isPrimitiveArray,
+                    nullable,
                     defRes.defaultKind(),
                     defRes.defaultLiteral(),
                     defRes.defaultClassGeneric(),
@@ -304,9 +408,10 @@ final class ModelExtractor {
         return ExtractionResult.ok(new ConfigModel(
                 packageName,
                 configQualifiedName,
-                configElement.getSimpleName().toString(),
+                ifaceSimpleName,
                 flatBaseName,
                 implSimpleName,
+                conventionMode,
                 isPublic,
                 pairedMode,
                 builderSimpleName,
@@ -316,8 +421,34 @@ final class ModelExtractor {
                 hasFromCollisionOnBuilder,
                 typeParams,
                 new ArrayList<>(properties.values()),
+                postBuildHooks,
                 configElement,
                 pairedBuilderElement));
+    }
+
+    private boolean matchesPairedBuilderHookParam(
+            TypeMirror paramType,
+            TypeElement pairedBuilderElement,
+            ExecutableElement hookMethod,
+            List<ConfigModel.TypeParam> typeParams) {
+        if (paramType.getKind() != TypeKind.DECLARED) {
+            return false;
+        }
+        DeclaredType dt = (DeclaredType) paramType;
+        if (!dt.asElement().equals(pairedBuilderElement)) {
+            return false;
+        }
+        List<? extends TypeMirror> args = dt.getTypeArguments();
+        List<? extends TypeParameterElement> expected = hookMethod.getTypeParameters();
+        if (args.size() != typeParams.size() || expected.size() != typeParams.size()) {
+            return false;
+        }
+        for (int i = 0; i < expected.size(); i++) {
+            if (!types.isSameType(args.get(i), expected.get(i).asType())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private Status validatePairedBuilder(

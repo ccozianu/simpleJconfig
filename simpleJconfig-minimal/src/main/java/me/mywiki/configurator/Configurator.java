@@ -5,15 +5,16 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 
 /**
  * Unified entry point for obtaining configuration builders (JDK 8+ compatible).
  *
  * <p>For interfaces processed by {@code simpleJconfig-processor} ({@link SimpleConfig}), this resolves
- * and caches the generated zero-reflection {@code <FlatName>Impl.__newBuilder()} factory handle via
- * {@link ClassValue}. For unannotated legacy interfaces, it transparently falls back to
- * {@link ReflectiveConfigurator}.
+ * and caches the generated zero-reflection {@code __newBuilder()} factory handle via {@link ClassValue}.
+ * For unannotated legacy interfaces, it transparently falls back to {@link ReflectiveConfigurator}.
  */
 public final class Configurator {
 
@@ -22,12 +23,26 @@ public final class Configurator {
     private static final ClassValue<MethodHandle> GENERATED_BUILDERS = new ClassValue<MethodHandle>() {
         @Override
         protected MethodHandle computeValue(Class<?> readerClass) {
-            if (!readerClass.isAnnotationPresent(SimpleConfig.class)) {
+            SimpleConfig ann = readerClass.getAnnotation(SimpleConfig.class);
+            if (ann == null) {
                 return FALLBACK_MARKER;
             }
-            String implClassName = generatedImplBinaryName(readerClass);
+            List<String> candidates = candidateImplBinaryNames(readerClass, ann);
+            Class<?> implClass = null;
+            String implClassName = null;
+            for (String candidate : candidates) {
+                try {
+                    implClass = Class.forName(candidate, true, readerClass.getClassLoader());
+                    implClassName = candidate;
+                    break;
+                } catch (ClassNotFoundException ignored) {
+                    // Try next candidate
+                }
+            }
+            if (implClass == null) {
+                return FALLBACK_MARKER;
+            }
             try {
-                Class<?> implClass = Class.forName(implClassName, true, readerClass.getClassLoader());
                 Method factoryMethod = implClass.getDeclaredMethod("__newBuilder");
                 if (Modifier.isPublic(implClass.getModifiers()) && Modifier.isPublic(factoryMethod.getModifiers())) {
                     return MethodHandles.publicLookup().findStatic(
@@ -37,8 +52,6 @@ public final class Configurator {
                 }
                 factoryMethod.setAccessible(true);
                 return MethodHandles.lookup().unreflect(factoryMethod);
-            } catch (ClassNotFoundException e) {
-                return FALLBACK_MARKER;
             } catch (ReflectiveOperationException e) {
                 throw new IllegalStateException(
                         "Failed to bind generated builder factory for " + readerClass.getName(), e);
@@ -85,8 +98,38 @@ public final class Configurator {
         return ReflectiveConfigurator.configBuilderFor(readerClass, builderClass);
     }
 
+    static List<String> candidateImplBinaryNames(Class<?> readerClass, SimpleConfig ann) {
+        Package pkg = readerClass.getPackage();
+        String pkgName = pkg == null ? "" : pkg.getName();
+        List<String> names = new ArrayList<String>(2);
+        String customName = ann != null ? ann.name() : "";
+        if (customName != null && !customName.isEmpty()) {
+            names.add(qualify(pkgName, customName));
+            return names;
+        }
+        String derived = deriveConventionName(readerClass.getSimpleName());
+        if (derived != null) {
+            names.add(qualify(pkgName, derived));
+        }
+        names.add(generatedImplBinaryName(readerClass));
+        return names;
+    }
+
+    static String deriveConventionName(String simpleName) {
+        if (simpleName == null || simpleName.length() < 2 || "IRO".equals(simpleName)) {
+            return null;
+        }
+        if (simpleName.charAt(0) != 'I' || !Character.isUpperCase(simpleName.charAt(1))) {
+            return null;
+        }
+        if (simpleName.length() > 3 && simpleName.endsWith("RO")) {
+            return simpleName.substring(1, simpleName.length() - 2);
+        }
+        return simpleName.substring(1);
+    }
+
     /**
-     * Computes the binary name of the processor-generated implementation class for a given interface.
+     * Computes the legacy flat binary name of the processor-generated implementation class.
      * For top-level {@code pkg.Foo}, returns {@code pkg.FooImpl}.
      * For nested {@code pkg.Outer$Inner}, returns {@code pkg.Outer_InnerImpl}.
      */
@@ -96,7 +139,11 @@ public final class Configurator {
         StringBuilder flatName = new StringBuilder();
         appendEnclosingNames(readerClass, flatName);
         flatName.append("Impl");
-        return pkgName.isEmpty() ? flatName.toString() : pkgName + "." + flatName;
+        return qualify(pkgName, flatName.toString());
+    }
+
+    private static String qualify(String pkgName, String simpleName) {
+        return pkgName.isEmpty() ? simpleName : pkgName + "." + simpleName;
     }
 
     private static void appendEnclosingNames(Class<?> cls, StringBuilder sb) {

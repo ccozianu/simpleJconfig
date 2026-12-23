@@ -753,4 +753,146 @@ class SimpleConfigProcessorTest {
         assertFalse(badClone.success());
         assertTrue(badClone.hasErrorContaining("cloneBuilder() must take 0 parameters"), () -> "Errors: " + badClone.errorMessages());
     }
+
+    @Test
+    void conventionInterfacesGenerateCleanReadonlyClassWithStaticBuilder() throws IOException {
+        CompileResult res = compile("test.Day07DataStructures", """
+                package test;
+                import java.util.HashMap;
+                import java.util.Map;
+                import me.mywiki.configurator.Derived;
+                import me.mywiki.configurator.Nullable;
+                import me.mywiki.configurator.PostBuild;
+                import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToClass;
+                import me.mywiki.configurator.SimpleConfig;
+
+                public class Day07DataStructures {
+                    @SimpleConfig
+                    public interface ISolvingContextRO {
+                        @DefaultsToClass(val = HashMap.class)
+                        Map<String, String> allCells();
+                        @Nullable String target();
+                        int maxSteps();
+
+                        @Derived
+                        default boolean isDone() { return target() != null; }
+
+                        @PostBuild
+                        static void init(SolvingContextBuilder b) {
+                            if (!b.isMaxStepsSet()) {
+                                b.maxSteps(100);
+                            }
+                        }
+
+                        @PostBuild
+                        default void validate() {
+                            if (maxSteps() <= 0) {
+                                throw new IllegalArgumentException("maxSteps <= 0");
+                            }
+                        }
+                    }
+
+                    @SimpleConfig
+                    public interface IGridOptions {
+                        int width();
+                        int height();
+                    }
+
+                    public static SolvingContext sample() {
+                        SolvingContext ctx = SolvingContext.builder().target("SHOVEL").done();
+                        GridOptions opts = GridOptions.builder().width(10).height(20).done();
+                        if (opts.width() < 0) throw new AssertionError();
+                        return ctx.cloneBuilder().maxSteps(200).done();
+                    }
+
+                    public interface PairedCtxBuilder {
+                        PairedCtxBuilder host(String h);
+                        PairedCtxBuilder port(int p);
+                        PairedCtxBuilder url(String u);
+                        PairedCtxBuilder note(String n);
+                        IPairedCtxRO done();
+                    }
+
+                    @SimpleConfig(builder = PairedCtxBuilder.class)
+                    public interface IPairedCtxRO {
+                        String host();
+                        default int port() { return 8443; }
+                        default String url() { return host() + ":" + port(); }
+                        @Nullable String note();
+                        PairedCtxBuilder cloneBuilder();
+
+                        @PostBuild
+                        static void init(PairedCtxBuilder b) {}
+                    }
+                }
+                """, List.of("-Xlint:all,-options,-path,-processing", "-Werror"));
+        assertTrue(res.success(), () -> "Errors: " + res.errorMessages());
+    }
+
+    @Test
+    void rejectsInvalidConfigCustomNameNullableAndPostBuild() throws IOException {
+        CompileResult badName = compile("test.BadCustomCfgName", """
+                package test;
+                import me.mywiki.configurator.SimpleConfig;
+                public class BadCustomCfgName {
+                    @SimpleConfig(name = "class")
+                    public interface A { int x(); }
+
+                    @SimpleConfig(name = "Colliding")
+                    public interface Colliding { int x(); }
+
+                    @SimpleConfig(name = "Same", builderName = "Same")
+                    public interface B { int x(); }
+                }
+                """);
+        assertFalse(badName.success());
+        assertTrue(badName.hasErrorContaining("not a valid Java identifier"), () -> "Errors: " + badName.errorMessages());
+        assertTrue(badName.hasErrorContaining("collides with the interface name"), () -> "Errors: " + badName.errorMessages());
+        assertTrue(badName.hasErrorContaining("must differ"), () -> "Errors: " + badName.errorMessages());
+
+        CompileResult badNullAndHooks = compile("test.IBadCfgHooksRO", """
+                package test;
+                import me.mywiki.configurator.Nullable;
+                import me.mywiki.configurator.PostBuild;
+                import me.mywiki.configurator.SimpleConfig;
+
+                @SimpleConfig
+                public interface IBadCfgHooksRO {
+                    @Nullable int prim();
+
+                    @PostBuild
+                    static void wrongTarget(BadCfgHooks self) {}
+
+                    @PostBuild
+                    static void zeroArgs() {}
+
+                    @PostBuild
+                    default int nonVoid() { return 0; }
+
+                    @PostBuild
+                    default void defaultWithArg(BadCfgHooksBuilder b) {}
+
+                    @PostBuild
+                    private static void priv(BadCfgHooksBuilder b) {}
+
+                    @PostBuild
+                    void abs();
+                }
+                """);
+        assertFalse(badNullAndHooks.success());
+        assertTrue(badNullAndHooks.hasErrorContaining("@Nullable cannot be applied to primitive"),
+                () -> "Errors: " + badNullAndHooks.errorMessages());
+        assertTrue(badNullAndHooks.hasErrorContaining("parameter must be BadCfgHooksBuilder"),
+                () -> "Errors: " + badNullAndHooks.errorMessages());
+        assertTrue(badNullAndHooks.hasErrorContaining("must take 1 parameter"),
+                () -> "Errors: " + badNullAndHooks.errorMessages());
+        assertTrue(badNullAndHooks.hasErrorContaining("must return void"),
+                () -> "Errors: " + badNullAndHooks.errorMessages());
+        assertTrue(badNullAndHooks.hasErrorContaining("must take 0 parameters"),
+                () -> "Errors: " + badNullAndHooks.errorMessages());
+        assertTrue(badNullAndHooks.hasErrorContaining("must not be private"),
+                () -> "Errors: " + badNullAndHooks.errorMessages());
+        assertTrue(badNullAndHooks.hasErrorContaining("must be either static"),
+                () -> "Errors: " + badNullAndHooks.errorMessages());
+    }
 }

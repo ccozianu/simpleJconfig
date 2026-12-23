@@ -6,7 +6,7 @@ import javax.lang.model.SourceVersion;
 import javax.lang.model.type.TypeKind;
 
 /**
- * Generates clean, zero-reflection Java source files for validated {@link ConfigModel} instances.
+ * Generates clean, zero-reflection, JDK 8+ compatible Java source files for validated {@link ConfigModel} instances.
  */
 final class SourceEmitter {
 
@@ -26,6 +26,20 @@ final class SourceEmitter {
         String diamond = model.typeParams.isEmpty() ? "" : "<>";
         String builderSelf = model.builderSimpleName + tpArgs;
         String configRef = model.configTypeRef();
+        String doneReturnRef = model.conventionMode ? model.implTypeRef() : configRef;
+
+        List<ConfigModel.PropertyModel> defaultMethodProps = new ArrayList<>();
+        for (ConfigModel.PropertyModel p : model.properties) {
+            if (p.defaultKind() == ConfigModel.DefaultKind.DEFAULT_METHOD) {
+                defaultMethodProps.add(p);
+            }
+        }
+        List<RecordModel.PostBuildHook> builderHooks = new ArrayList<>();
+        for (RecordModel.PostBuildHook h : model.postBuildHooks) {
+            if (h.isBuilderHook()) {
+                builderHooks.add(h);
+            }
+        }
 
         emitPackageAndHeader(sb, model.packageName, targetVersion);
         sb.append(vis).append("final class ").append(model.builderSimpleName).append(tpDecl).append(" {\n\n");
@@ -35,6 +49,13 @@ final class SourceEmitter {
 
         // Constructors
         sb.append("    private ").append(model.builderSimpleName).append("() {\n");
+        sb.append("    }\n\n");
+
+        sb.append("    private ").append(model.builderSimpleName).append("(").append(builderSelf).append(" _copy) {\n");
+        for (ConfigModel.PropertyModel p : model.properties) {
+            sb.append("        this._f_").append(p.name()).append(" = _copy._f_").append(p.name()).append(";\n");
+            sb.append("        this._s_").append(p.name()).append(" = _copy._s_").append(p.name()).append(";\n");
+        }
         sb.append("    }\n\n");
 
         sb.append("    private ").append(model.builderSimpleName).append("(").append(configRef).append(" _src) {\n");
@@ -47,13 +68,24 @@ final class SourceEmitter {
 
         // Static factories
         String staticTp = tpDecl.isEmpty() ? "" : tpDecl + " ";
-        sb.append("    public static ").append(staticTp).append(builderSelf).append(" create() {\n");
+        boolean hasCreateProp = hasProperty(model, "create");
+        boolean hasBuilderProp = hasProperty(model, "builder");
+
+        sb.append("    static ").append(staticTp).append(builderSelf).append(" __create() {\n");
         sb.append("        return new ").append(model.builderSimpleName).append(diamond).append("();\n");
         sb.append("    }\n\n");
 
-        sb.append("    public static ").append(staticTp).append(builderSelf).append(" builder() {\n");
-        sb.append("        return new ").append(model.builderSimpleName).append(diamond).append("();\n");
-        sb.append("    }\n\n");
+        if (!hasCreateProp) {
+            sb.append("    public static ").append(staticTp).append(builderSelf).append(" create() {\n");
+            sb.append("        return new ").append(model.builderSimpleName).append(diamond).append("();\n");
+            sb.append("    }\n\n");
+        }
+
+        if (!hasBuilderProp) {
+            sb.append("    public static ").append(staticTp).append(builderSelf).append(" builder() {\n");
+            sb.append("        return new ").append(model.builderSimpleName).append(diamond).append("();\n");
+            sb.append("    }\n\n");
+        }
 
         sb.append("    public static ").append(staticTp).append(builderSelf).append(" __from(").append(configRef).append(" _src) {\n");
         sb.append("        return new ").append(model.builderSimpleName).append(diamond).append("(_src);\n");
@@ -65,18 +97,75 @@ final class SourceEmitter {
             sb.append("    }\n\n");
         }
 
-        // Fluent setters
+        // Fluent setters + 0-arg builder getters + is<Prop>Set() checks
         emitBuilderSetters(sb, model, builderSelf, false, "    ");
+        for (ConfigModel.PropertyModel p : model.properties) {
+            sb.append("    public ").append(p.typeSource()).append(" ").append(p.name()).append("() {\n");
+            sb.append("        return this._f_").append(p.name()).append(";\n");
+            sb.append("    }\n\n");
 
-        // done()
-        emitBuilderDone(sb, model, configRef, model.implSimpleName + diamond, false, "    ");
+            if (!hasProperty(model, p.isSetName())) {
+                sb.append("    public boolean ").append(p.isSetName()).append("() {\n");
+                sb.append("        return this._s_").append(p.name()).append(";\n");
+                sb.append("    }\n\n");
+            }
+        }
+
+        // Staged initialization & completeness check on isolated working builder
+        sb.append("    void _prepareForBuild() {\n");
+        for (ConfigModel.PropertyModel p : model.properties) {
+            if (p.defaultKind() == ConfigModel.DefaultKind.STRING || p.defaultKind() == ConfigModel.DefaultKind.INTEGER) {
+                sb.append("        if (!this._s_").append(p.name()).append(") {\n");
+                sb.append("            this._f_").append(p.name()).append(" = ").append(p.defaultLiteral()).append(";\n");
+                sb.append("            this._s_").append(p.name()).append(" = true;\n");
+                sb.append("        }\n");
+            } else if (p.defaultKind() == ConfigModel.DefaultKind.CLASS) {
+                sb.append("        if (!this._s_").append(p.name()).append(") {\n");
+                sb.append("            this._f_").append(p.name()).append(" = new ").append(p.defaultLiteral())
+                        .append(p.defaultClassGeneric() ? "<>()" : "()").append(";\n");
+                sb.append("            this._s_").append(p.name()).append(" = true;\n");
+                sb.append("        }\n");
+            }
+        }
+        if (!defaultMethodProps.isEmpty()) {
+            sb.append("        _DefaultResolver").append(tpArgs).append(" _res = new _DefaultResolver").append(diamond).append("(this);\n");
+            for (ConfigModel.PropertyModel p : defaultMethodProps) {
+                sb.append("        ").append(p.typeSource()).append(" _d_").append(p.name())
+                        .append(" = this._s_").append(p.name())
+                        .append(" ? this._f_").append(p.name())
+                        .append(" : _res.").append(p.name()).append("();\n");
+            }
+            for (ConfigModel.PropertyModel p : defaultMethodProps) {
+                sb.append("        if (!this._s_").append(p.name()).append(") {\n");
+                sb.append("            this._f_").append(p.name()).append(" = _d_").append(p.name()).append(";\n");
+                sb.append("            this._s_").append(p.name()).append(" = true;\n");
+                sb.append("        }\n");
+            }
+        }
+        for (RecordModel.PostBuildHook hook : builderHooks) {
+            sb.append("        ").append(hook.declaringInterfaceQualifiedName())
+                    .append('.').append(hook.methodName()).append("(this);\n");
+        }
+        emitRequiredChecks(sb, model, "        ");
+        sb.append("    }\n\n");
+
+        // done() operating on isolated working copy so builder stays reusable
+        sb.append("    public ").append(doneReturnRef).append(" done() {\n");
+        sb.append("        ").append(builderSelf).append(" _work = new ").append(model.builderSimpleName).append(diamond).append("(this);\n");
+        sb.append("        _work._prepareForBuild();\n");
+        sb.append("        return new ").append(model.implSimpleName).append(diamond).append("(_work);\n");
+        sb.append("    }\n");
+
+        if (!defaultMethodProps.isEmpty()) {
+            emitBuilderDefaultResolver(sb, model, builderSelf);
+        }
 
         sb.append("}\n");
         return sb.toString();
     }
 
     /**
-     * Emits the concrete implementation class ({@code <FlatBaseName>Impl.java}).
+     * Emits the concrete immutable implementation class ({@code <ImplName>.java}).
      * In paired-interface mode, also includes the nested {@code BuilderImpl} implementing the user's builder interface.
      */
     static String emitConfigImpl(ConfigModel model, SourceVersion targetVersion) {
@@ -87,6 +176,17 @@ final class SourceEmitter {
         String diamond = model.typeParams.isEmpty() ? "" : "<>";
         String configRef = model.configTypeRef();
         String builderReturnType = model.builderTypeRef();
+        String builderWitness = tpArgs.isEmpty() ? "" : tpArgs;
+
+        List<RecordModel.PostBuildHook> validationHooks = new ArrayList<>();
+        List<RecordModel.PostBuildHook> pairedBuilderHooks = new ArrayList<>();
+        for (RecordModel.PostBuildHook h : model.postBuildHooks) {
+            if (h.isBuilderHook()) {
+                pairedBuilderHooks.add(h);
+            } else {
+                validationHooks.add(h);
+            }
+        }
 
         emitPackageAndHeader(sb, model.packageName, targetVersion);
         sb.append(vis).append("final class ").append(model.implSimpleName).append(tpDecl)
@@ -128,24 +228,24 @@ final class SourceEmitter {
             }
         } else {
             sb.append("    public static ").append(staticTp).append(builderReturnType).append(" __newBuilder() {\n");
-            sb.append("        return ").append(model.builderSimpleName).append(".create();\n");
+            sb.append("        return ").append(model.builderSimpleName).append(".").append(builderWitness).append("__create();\n");
             sb.append("    }\n\n");
 
             if (!hasBuilderProp) {
                 sb.append("    public static ").append(staticTp).append(builderReturnType).append(" builder() {\n");
-                sb.append("        return ").append(model.builderSimpleName).append(".create();\n");
+                sb.append("        return ").append(model.builderSimpleName).append(".").append(builderWitness).append("__create();\n");
                 sb.append("    }\n\n");
             }
 
             if (!hasCreateProp) {
                 sb.append("    public static ").append(staticTp).append(builderReturnType).append(" create() {\n");
-                sb.append("        return ").append(model.builderSimpleName).append(".create();\n");
+                sb.append("        return ").append(model.builderSimpleName).append(".").append(builderWitness).append("__create();\n");
                 sb.append("    }\n\n");
             }
 
             if (!model.hasFromCollisionOnImpl) {
                 sb.append("    public static ").append(staticTp).append(builderReturnType).append(" from(").append(configRef).append(" _src) {\n");
-                sb.append("        return ").append(model.builderSimpleName).append(".__from(_src);\n");
+                sb.append("        return ").append(model.builderSimpleName).append(".").append(builderWitness).append("__from(_src);\n");
                 sb.append("    }\n\n");
             }
         }
@@ -162,13 +262,16 @@ final class SourceEmitter {
         }
 
         sb.append("    ").append(model.implSimpleName).append("(").append(builderParamType).append(" _b) {\n");
-        if (defaultMethodProps.isEmpty()) {
+        if (!model.pairedMode) {
+            // Standalone builder already resolved defaults, ran @PostBuild builder hooks, and validated required fields.
+            for (ConfigModel.PropertyModel p : model.properties) {
+                sb.append("        this._f_").append(p.name()).append(" = _b._f_").append(p.name()).append(";\n");
+            }
+        } else if (defaultMethodProps.isEmpty()) {
             for (ConfigModel.PropertyModel p : model.properties) {
                 sb.append("        this._f_").append(p.name()).append(" = ").append(nonDefaultValueExpr(p)).append(";\n");
             }
         } else {
-            // Resolve non-default properties first, then evaluate default methods via a cycle-safe,
-            // order-independent _DefaultResolver so `this` never escapes before final fields are initialized.
             for (ConfigModel.PropertyModel p : model.properties) {
                 if (p.defaultKind() != ConfigModel.DefaultKind.DEFAULT_METHOD) {
                     sb.append("        this._f_").append(p.name()).append(" = ").append(nonDefaultValueExpr(p)).append(";\n");
@@ -185,6 +288,11 @@ final class SourceEmitter {
                 sb.append("        this._f_").append(p.name()).append(" = _res.").append(p.name()).append("();\n");
             }
         }
+        if (!validationHooks.isEmpty()) {
+            for (RecordModel.PostBuildHook hook : validationHooks) {
+                sb.append("        this.").append(hook.methodName()).append("();\n");
+            }
+        }
         sb.append("    }\n\n");
 
         // Property getters
@@ -195,14 +303,16 @@ final class SourceEmitter {
             sb.append("    }\n\n");
         }
 
-        // cloneBuilder()
-        if (model.hasCloneBuilder) {
-            sb.append("    @Override\n");
+        // cloneBuilder() — always emitted on single-interface concrete classes (and in paired mode when declared)
+        if (!model.pairedMode || model.hasCloneBuilder) {
+            if (model.hasCloneBuilder) {
+                sb.append("    @Override\n");
+            }
             sb.append("    public ").append(builderReturnType).append(" cloneBuilder() {\n");
             if (model.pairedMode) {
                 sb.append("        return new BuilderImpl").append(diamond).append("(this);\n");
             } else {
-                sb.append("        return ").append(model.builderSimpleName).append(".__from(this);\n");
+                sb.append("        return ").append(model.builderSimpleName).append(".").append(builderWitness).append("__from(this);\n");
             }
             sb.append("    }\n\n");
         }
@@ -212,9 +322,9 @@ final class SourceEmitter {
         emitHashCode(sb, model);
         emitToString(sb, model);
 
-        // Order-independent, cycle-safe _DefaultResolver (only emitted when default-method properties exist)
-        if (!defaultMethodProps.isEmpty()) {
-            emitDefaultResolver(sb, model, builderParamType, defaultMethodProps);
+        // Paired-mode _DefaultResolver (only needed in paired mode when default-method properties exist)
+        if (model.pairedMode && !defaultMethodProps.isEmpty()) {
+            emitPairedDefaultResolver(sb, model, builderParamType);
         }
 
         // Nested BuilderImpl for paired-interface mode
@@ -237,7 +347,16 @@ final class SourceEmitter {
             sb.append("        }\n\n");
 
             emitBuilderSetters(sb, model, builderReturnType, true, "        ");
-            emitBuilderDone(sb, model, configRef, model.implSimpleName + diamond, true, "        ");
+
+            sb.append("        @Override\n");
+            sb.append("        public ").append(configRef).append(" done() {\n");
+            for (RecordModel.PostBuildHook hook : pairedBuilderHooks) {
+                sb.append("            ").append(hook.declaringInterfaceQualifiedName())
+                        .append('.').append(hook.methodName()).append("(this);\n");
+            }
+            emitRequiredChecks(sb, model, "            ");
+            sb.append("            return new ").append(model.implSimpleName).append(diamond).append("(this);\n");
+            sb.append("        }\n");
 
             sb.append("    }\n");
         }
@@ -246,11 +365,63 @@ final class SourceEmitter {
         return sb.toString();
     }
 
-    private static void emitDefaultResolver(
+    private static void emitBuilderDefaultResolver(StringBuilder sb, ConfigModel model, String builderRef) {
+        String tpDecl = model.typeParamDeclarations();
+        String configRef = model.configTypeRef();
+        String builderReturnType = model.builderTypeRef();
+
+        sb.append("\n");
+        sb.append("    private static final class _DefaultResolver").append(tpDecl)
+                .append(" implements ").append(configRef).append(" {\n");
+        sb.append("        private final ").append(builderRef).append(" _b;\n");
+        for (ConfigModel.PropertyModel p : model.properties) {
+            if (p.defaultKind() == ConfigModel.DefaultKind.DEFAULT_METHOD) {
+                sb.append("        private ").append(p.typeSource()).append(" _v_").append(p.name()).append(";\n");
+                sb.append("        private boolean _r_").append(p.name()).append(";\n");
+                sb.append("        private boolean _in_").append(p.name()).append(";\n");
+            }
+        }
+        sb.append("\n        _DefaultResolver(").append(builderRef).append(" _b) {\n");
+        sb.append("            this._b = _b;\n");
+        sb.append("        }\n\n");
+
+        for (ConfigModel.PropertyModel p : model.properties) {
+            sb.append("        @Override\n");
+            sb.append("        public ").append(p.typeSource()).append(" ").append(p.name()).append("() {\n");
+            if (p.defaultKind() != ConfigModel.DefaultKind.DEFAULT_METHOD) {
+                sb.append("            return this._b._f_").append(p.name()).append(";\n");
+            } else {
+                sb.append("            if (this._b._s_").append(p.name()).append(") {\n");
+                sb.append("                return this._b._f_").append(p.name()).append(";\n");
+                sb.append("            }\n");
+                sb.append("            if (!this._r_").append(p.name()).append(") {\n");
+                sb.append("                if (this._in_").append(p.name()).append(") {\n");
+                sb.append("                    throw new IllegalStateException(\"Cyclic default method dependency on property '")
+                        .append(p.name()).append("'\");\n");
+                sb.append("                }\n");
+                sb.append("                this._in_").append(p.name()).append(" = true;\n");
+                sb.append("                this._v_").append(p.name()).append(" = ")
+                        .append(model.configQualifiedName).append(".super.").append(p.name()).append("();\n");
+                sb.append("                this._r_").append(p.name()).append(" = true;\n");
+                sb.append("            }\n");
+                sb.append("            return this._v_").append(p.name()).append(";\n");
+            }
+            sb.append("        }\n\n");
+        }
+
+        if (model.hasCloneBuilder) {
+            sb.append("        @Override\n");
+            sb.append("        public ").append(builderReturnType).append(" cloneBuilder() {\n");
+            sb.append("            throw new UnsupportedOperationException(\"cloneBuilder() cannot be called inside a default property initializer\");\n");
+            sb.append("        }\n");
+        }
+        sb.append("    }\n");
+    }
+
+    private static void emitPairedDefaultResolver(
             StringBuilder sb,
             ConfigModel model,
-            String builderParamType,
-            List<ConfigModel.PropertyModel> defaultMethodProps) {
+            String builderParamType) {
         String tpDecl = model.typeParamDeclarations();
         String configRef = model.configTypeRef();
         String builderReturnType = model.builderTypeRef();
@@ -392,17 +563,7 @@ final class SourceEmitter {
         }
     }
 
-    private static void emitBuilderDone(
-            StringBuilder sb,
-            ConfigModel model,
-            String configRef,
-            String implCtorType,
-            boolean isOverride,
-            String indent) {
-        if (isOverride) {
-            sb.append(indent).append("@Override\n");
-        }
-        sb.append(indent).append("public ").append(configRef).append(" done() {\n");
+    private static void emitRequiredChecks(StringBuilder sb, ConfigModel model, String indent) {
         List<ConfigModel.PropertyModel> required = new ArrayList<>();
         for (ConfigModel.PropertyModel p : model.properties) {
             if (p.isRequired()) {
@@ -410,22 +571,27 @@ final class SourceEmitter {
             }
         }
         if (!required.isEmpty()) {
-            sb.append(indent).append("    java.util.List<String> _missing = null;\n");
+            sb.append(indent).append("java.util.List<String> _missing = null;\n");
             for (ConfigModel.PropertyModel p : required) {
-                sb.append(indent).append("    if (!this._s_").append(p.name()).append(") {\n");
-                sb.append(indent).append("        if (_missing == null) {\n");
-                sb.append(indent).append("            _missing = new java.util.ArrayList<>();\n");
-                sb.append(indent).append("        }\n");
-                sb.append(indent).append("        _missing.add(\"").append(p.name()).append("\");\n");
+                sb.append(indent).append("if (!this._s_").append(p.name()).append(") {\n");
+                sb.append(indent).append("    if (_missing == null) {\n");
+                sb.append(indent).append("        _missing = new java.util.ArrayList<>();\n");
                 sb.append(indent).append("    }\n");
+                sb.append(indent).append("    _missing.add(\"").append(p.name()).append("\");\n");
+                if (!p.typeKind().isPrimitive()) {
+                    sb.append(indent).append("} else if (this._f_").append(p.name()).append(" == null) {\n");
+                    sb.append(indent).append("    if (_missing == null) {\n");
+                    sb.append(indent).append("        _missing = new java.util.ArrayList<>();\n");
+                    sb.append(indent).append("    }\n");
+                    sb.append(indent).append("    _missing.add(\"").append(p.name()).append(" (null)\");\n");
+                }
+                sb.append(indent).append("}\n");
             }
-            sb.append(indent).append("    if (_missing != null) {\n");
-            sb.append(indent).append("        throw new me.mywiki.configurator.ReflectiveConfigurator.MissingPropertyException(\n");
-            sb.append(indent).append("                \"Configuration missing the following properties: \" + _missing);\n");
-            sb.append(indent).append("    }\n");
+            sb.append(indent).append("if (_missing != null) {\n");
+            sb.append(indent).append("    throw new me.mywiki.configurator.ReflectiveConfigurator.MissingPropertyException(\n");
+            sb.append(indent).append("            \"Configuration missing the following properties: \" + _missing);\n");
+            sb.append(indent).append("}\n");
         }
-        sb.append(indent).append("    return new ").append(implCtorType).append("(this);\n");
-        sb.append(indent).append("}\n");
     }
 
     private static void emitEquals(StringBuilder sb, ConfigModel model) {
@@ -501,9 +667,10 @@ final class SourceEmitter {
     }
 
     private static void emitToString(StringBuilder sb, ConfigModel model) {
+        String displayName = model.conventionMode ? model.implSimpleName : model.configSimpleDisplayName;
         sb.append("    @Override\n");
         sb.append("    public String toString() {\n");
-        sb.append("        return \"").append(model.configSimpleDisplayName).append("{");
+        sb.append("        return \"").append(displayName).append("{");
         for (int i = 0; i < model.properties.size(); i++) {
             ConfigModel.PropertyModel p = model.properties.get(i);
             if (i > 0) {

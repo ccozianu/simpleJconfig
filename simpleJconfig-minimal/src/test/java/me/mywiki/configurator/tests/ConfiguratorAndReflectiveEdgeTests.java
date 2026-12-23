@@ -38,6 +38,28 @@ public class ConfiguratorAndReflectiveEdgeTests {
         PublicFastConfig done();
     }
 
+    // 1b. I<Name>RO convention on @SimpleConfig resolved by Configurator to <Name> without Outer_ or Impl
+    @SimpleConfig(builder = FastConventionBuilder.class)
+    public interface IFastConventionRO {
+        String title();
+    }
+
+    public interface FastConventionBuilder {
+        FastConventionBuilder title(String v);
+        IFastConventionRO done();
+    }
+
+    // 1c. Explicit @SimpleConfig(name = ...) resolved by Configurator
+    @SimpleConfig(name = "ExplicitCustomFast", builder = ExplicitFastBuilder.class)
+    public interface AnyConfigName {
+        String code();
+    }
+
+    public interface ExplicitFastBuilder {
+        ExplicitFastBuilder code(String v);
+        AnyConfigName done();
+    }
+
     // 2. Package-private @SimpleConfig paired with a simulated *Impl class to test Configurator non-public path
     @SimpleConfig(builder = PkgFastBuilder.class)
     interface PkgFastConfig {
@@ -171,6 +193,16 @@ public class ConfiguratorAndReflectiveEdgeTests {
                 .name("fast")
                 .done();
         assertEquals("fast", cfg.name());
+
+        IFastConventionRO conv = Configurator.configBuilderFor(IFastConventionRO.class, FastConventionBuilder.class)
+                .title("conv")
+                .done();
+        assertEquals("conv", conv.title());
+
+        AnyConfigName explicit = Configurator.configBuilderFor(AnyConfigName.class, ExplicitFastBuilder.class)
+                .code("c1")
+                .done();
+        assertEquals("c1", explicit.code());
 
         try {
             Configurator.configBuilderFor(PublicFastConfig.class, UnrelatedBuilder.class);

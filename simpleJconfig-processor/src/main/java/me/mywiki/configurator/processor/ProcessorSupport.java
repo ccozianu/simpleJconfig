@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import javax.annotation.processing.Messager;
+import javax.lang.model.SourceVersion;
 import javax.lang.model.element.AnnotationMirror;
 import javax.lang.model.element.AnnotationValue;
 import javax.lang.model.element.Element;
@@ -30,6 +31,7 @@ import javax.lang.model.util.Types;
 import javax.tools.Diagnostic;
 
 import me.mywiki.configurator.Derived;
+import me.mywiki.configurator.PostBuild;
 import me.mywiki.configurator.ReflectiveConfigurator;
 
 /**
@@ -39,6 +41,7 @@ import me.mywiki.configurator.ReflectiveConfigurator;
 final class ProcessorSupport {
 
     static final String DERIVED_FQCN = Derived.class.getCanonicalName();
+    static final String POST_BUILD_FQCN = PostBuild.class.getCanonicalName();
     static final String DEFAULTS_TO_STRING_FQCN = ReflectiveConfigurator.DefaultsToString.class.getCanonicalName();
     static final String DEFAULTS_TO_INTEGER_FQCN = ReflectiveConfigurator.DefaultsToInteger.class.getCanonicalName();
     static final String DEFAULTS_TO_CLASS_FQCN = ReflectiveConfigurator.DefaultsToClass.class.getCanonicalName();
@@ -725,6 +728,69 @@ final class ProcessorSupport {
         }
         sb.append('"');
         return sb.toString();
+    }
+
+    static String deriveConventionClassName(String ifaceSimpleName) {
+        if (ifaceSimpleName == null || ifaceSimpleName.length() < 2 || "IRO".equals(ifaceSimpleName)) {
+            return null;
+        }
+        if (ifaceSimpleName.charAt(0) != 'I' || !Character.isUpperCase(ifaceSimpleName.charAt(1))) {
+            return null;
+        }
+        String candidate = (ifaceSimpleName.length() > 3 && ifaceSimpleName.endsWith("RO"))
+                ? ifaceSimpleName.substring(1, ifaceSimpleName.length() - 2)
+                : ifaceSimpleName.substring(1);
+        if (!SourceVersion.isIdentifier(candidate) || SourceVersion.isKeyword(candidate)) {
+            return null;
+        }
+        return candidate;
+    }
+
+    static boolean isNullableProperty(ExecutableElement method, TypeMirror propType) {
+        for (AnnotationMirror am : method.getAnnotationMirrors()) {
+            if ("Nullable".equals(am.getAnnotationType().asElement().getSimpleName().toString())) {
+                return true;
+            }
+        }
+        for (AnnotationMirror am : propType.getAnnotationMirrors()) {
+            if ("Nullable".equals(am.getAnnotationType().asElement().getSimpleName().toString())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static String isSetMethodName(String propName) {
+        return "is" + Character.toUpperCase(propName.charAt(0)) + propName.substring(1) + "Set";
+    }
+
+    List<ExecutableElement> collectPostBuildMethods(TypeElement iface) {
+        List<ExecutableElement> out = new ArrayList<>();
+        collectPostBuildMethodsRecursive(iface, new LinkedHashSet<>(), out);
+        return out;
+    }
+
+    private void collectPostBuildMethodsRecursive(
+            TypeElement currentIface,
+            Set<TypeElement> visited,
+            List<ExecutableElement> out) {
+        if (!visited.add(currentIface)) {
+            return;
+        }
+        for (TypeMirror superIface : currentIface.getInterfaces()) {
+            if (superIface.getKind() == TypeKind.DECLARED
+                    && ((DeclaredType) superIface).asElement() instanceof TypeElement te) {
+                collectPostBuildMethodsRecursive(te, visited, out);
+            }
+        }
+        for (Element enclosed : currentIface.getEnclosedElements()) {
+            if (enclosed.getKind() == ElementKind.METHOD) {
+                ExecutableElement method = (ExecutableElement) enclosed;
+                if (findAnnotation(method, POST_BUILD_FQCN) != null) {
+                    out.add(method);
+                }
+            }
+        }
     }
 
     void error(Element element, String message) {

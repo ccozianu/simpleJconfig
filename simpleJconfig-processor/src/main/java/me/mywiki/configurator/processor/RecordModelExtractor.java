@@ -9,10 +9,8 @@ import java.util.Set;
 import javax.annotation.processing.Messager;
 import javax.lang.model.SourceVersion;
 import javax.lang.model.element.AnnotationMirror;
-import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
-import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.type.ArrayType;
 import javax.lang.model.type.DeclaredType;
@@ -25,7 +23,8 @@ import javax.lang.model.util.Types;
 import me.mywiki.configurator.SimpleRecord;
 
 /**
- * Extracts and validates a {@link RecordModel} from a {@code @SimpleRecord}-annotated {@code I<Name>RO} interface.
+ * Extracts and validates a {@link RecordModel} from a {@code @SimpleRecord}-annotated {@code I<Name>RO} interface
+ * placed inside an {@code Sjc<TopLevel>} shadow namespace.
  */
 final class RecordModelExtractor {
 
@@ -43,17 +42,58 @@ final class RecordModelExtractor {
         }
     }
 
-    private static final String SIMPLE_RECORD_FQCN = SimpleRecord.class.getCanonicalName();
+    static final String SIMPLE_RECORD_FQCN = SimpleRecord.class.getCanonicalName();
 
     private final ProcessorSupport support;
     private final Types types;
 
-    RecordModelExtractor(Elements elements, Types types, Messager messager) {
-        this.support = new ProcessorSupport(elements, types, messager);
-        this.types = types;
+    RecordModelExtractor(ProcessorSupport support) {
+        this.support = support;
+        this.types = support.types;
     }
 
-    ExtractionResult extract(TypeElement roElement, boolean finalRound) {
+    RecordModelExtractor(Elements elements, Types types, Messager messager) {
+        this(new ProcessorSupport(elements, types, messager));
+    }
+
+    /**
+     * Pre-computes the generated record class simple name for intra-unit symbol registration,
+     * or {@code null} if the interface or annotation name is invalid.
+     */
+    String peekGeneratedSimpleName(TypeElement roElement) {
+        if (roElement.getKind() != ElementKind.INTERFACE) {
+            return null;
+        }
+        String roSimpleName = roElement.getSimpleName().toString();
+        if (!roSimpleName.startsWith("I")
+                || !roSimpleName.endsWith("RO")
+                || roSimpleName.length() <= 3
+                || !Character.isUpperCase(roSimpleName.charAt(1))) {
+            return null;
+        }
+        String derived = roSimpleName.substring(1, roSimpleName.length() - 2);
+        if (!SourceVersion.isIdentifier(derived) || SourceVersion.isKeyword(derived)) {
+            return null;
+        }
+        AnnotationMirror mirror = support.findAnnotation(roElement, SIMPLE_RECORD_FQCN);
+        String customName = support.getStringAttribute(mirror, "name");
+        if (customName != null && !customName.isEmpty()) {
+            if (!SourceVersion.isIdentifier(customName) || SourceVersion.isKeyword(customName)) {
+                return null;
+            }
+            return customName;
+        }
+        return derived;
+    }
+
+    ExtractionResult extract(
+            TypeElement roElement,
+            ProcessorSupport.ShadowPlacement placement,
+            ProcessorSupport.IntraUnitSymbols intraSymbols,
+            Map<TypeElement, List<ExecutableElement>> roundPostBuildIndex,
+            boolean isEcj,
+            List<ProcessorSupport.PendingEcjHookCheck> pendingEcjChecks,
+            boolean finalRound) {
         if (roElement.getKind() != ElementKind.INTERFACE) {
             support.error(roElement, "@SimpleRecord can only be applied to interfaces");
             return ExtractionResult.error();
@@ -72,9 +112,19 @@ final class RecordModelExtractor {
                 return ExtractionResult.error();
             }
         }
+        if (support.hasUnresolvedTypeParamBounds(roElement)) {
+            if (!finalRound) {
+                return ExtractionResult.deferred();
+            }
+            support.error(roElement, "Unresolved type parameter bound on " + roElement.getSimpleName());
+            return ExtractionResult.error();
+        }
 
         String roSimpleName = roElement.getSimpleName().toString();
-        if (!roSimpleName.startsWith("I") || !roSimpleName.endsWith("RO") || roSimpleName.length() <= 3) {
+        if (!roSimpleName.startsWith("I")
+                || !roSimpleName.endsWith("RO")
+                || roSimpleName.length() <= 3
+                || !Character.isUpperCase(roSimpleName.charAt(1))) {
             support.error(roElement, "@SimpleRecord interface name must follow the 'I<Name>RO' convention "
                     + "(e.g. IMyRecordRO), got '" + roSimpleName + "'");
             return ExtractionResult.error();
@@ -96,9 +146,20 @@ final class RecordModelExtractor {
                 support.error(roElement, "@SimpleRecord name '" + customName + "' is not a valid Java identifier");
                 return ExtractionResult.error();
             }
+            if (customName.equals(roSimpleName)) {
+                support.error(roElement, "@SimpleRecord generated class name '" + customName
+                        + "' collides with the interface name");
+                return ExtractionResult.error();
+            }
             recordSimpleName = customName;
         } else {
             recordSimpleName = derivedRecordName;
+        }
+
+        if (placement.enclosingShadowSimpleNames().contains(recordSimpleName)) {
+            support.error(roElement, "@SimpleRecord generated class name '" + recordSimpleName
+                    + "' collides with enclosing shadow namespace class");
+            return ExtractionResult.error();
         }
 
         String builderSimpleName;
@@ -109,22 +170,34 @@ final class RecordModelExtractor {
             }
             builderSimpleName = customBuilderName;
         } else {
-            builderSimpleName = recordSimpleName + "Builder";
+            builderSimpleName = "Builder";
         }
 
         if (recordSimpleName.equals(builderSimpleName)) {
-            support.error(roElement, "@SimpleRecord record name and builder name must differ: '" + recordSimpleName + "'");
+            support.error(roElement, "@SimpleRecord record name and nested builder name must differ: '" + recordSimpleName + "'");
+            return ExtractionResult.error();
+        }
+        if (placement.enclosingShadowSimpleNames().contains(builderSimpleName)
+                || "_Frozen".equals(builderSimpleName)
+                || "_DefaultResolver".equals(builderSimpleName)) {
+            support.error(roElement, "@SimpleRecord nested builder name '" + builderSimpleName
+                    + "' collides with an enclosing shadow or internal helper class");
             return ExtractionResult.error();
         }
 
-        String packageName = support.packageOf(roElement);
+        String packageName = placement.packageName();
         String roQualifiedName = roElement.getQualifiedName().toString();
         List<ConfigModel.TypeParam> typeParams = support.extractTypeParams(roElement);
+        Set<String> ownerTypeParamNames = ProcessorSupport.typeParamNameSet(typeParams);
         DeclaredType roDeclaredType = (DeclaredType) roElement.asType();
         TypeMirror erasedRoType = types.erasure(roDeclaredType);
 
+        String generatedFqcn = placement.containerQualifiedName() + "." + recordSimpleName;
+        String fullBuilderFqcn = generatedFqcn + "." + builderSimpleName;
+        String expectedBuilderDisplay = recordSimpleName + "." + builderSimpleName + ProcessorSupport.formatTypeArgs(typeParams);
+
         List<ExecutableElement> instanceMethods = support.collectInterfaceMethods(roElement);
-        List<ExecutableElement> postBuildCandidates = support.collectPostBuildMethods(roElement);
+        List<ExecutableElement> postBuildCandidates = support.collectPostBuildMethods(roElement, roundPostBuildIndex);
 
         boolean hasErrors = false;
         boolean declaresCloneBuilder = false;
@@ -136,62 +209,20 @@ final class RecordModelExtractor {
 
         List<RecordModel.PostBuildHook> postBuildHooks = new ArrayList<>();
         Set<ExecutableElement> seenPostBuildElements = new LinkedHashSet<>();
-        for (ExecutableElement hookMethod : postBuildCandidates) {
-            seenPostBuildElements.add(hookMethod);
-            Set<Modifier> mods = hookMethod.getModifiers();
-            boolean isStatic = mods.contains(Modifier.STATIC);
-            boolean isDefault = hookMethod.isDefault();
-            String hName = hookMethod.getSimpleName().toString();
-
-            if (mods.contains(Modifier.PRIVATE)) {
-                support.error(hookMethod, "@PostBuild method '" + hName + "' must not be private");
-                hasErrors = true;
-                continue;
-            }
-            if (!isStatic && !isDefault) {
-                support.error(hookMethod, "@PostBuild method '" + hName + "' must be either static (taking "
-                        + builderSimpleName + ProcessorSupport.formatTypeArgs(typeParams) + ") or default (0 parameters)");
-                hasErrors = true;
-                continue;
-            }
-            if (hookMethod.getReturnType().getKind() != TypeKind.VOID) {
-                support.error(hookMethod, "@PostBuild method '" + hName + "' must return void");
-                hasErrors = true;
-                continue;
-            }
-
-            int pCount = hookMethod.getParameters().size();
-            if (isStatic) {
-                if (pCount != 1) {
-                    support.error(hookMethod, "Static @PostBuild method '" + hName + "' must take 1 parameter of type "
-                            + builderSimpleName + ProcessorSupport.formatTypeArgs(typeParams));
-                    hasErrors = true;
-                    continue;
-                }
-                TypeMirror paramType = hookMethod.getParameters().get(0).asType();
-                if (!support.matchesGeneratedType(paramType, packageName, builderSimpleName, roElement, hookMethod, typeParams)) {
-                    support.error(hookMethod, "Static @PostBuild method '" + hName + "' parameter must be "
-                            + builderSimpleName + ProcessorSupport.formatTypeArgs(typeParams)
-                            + " (acts on the partially constructed builder, not the record), got "
-                            + ProcessorSupport.formatType(paramType));
-                    hasErrors = true;
-                    continue;
-                }
-                TypeElement declaringIface = (TypeElement) hookMethod.getEnclosingElement();
-                postBuildHooks.add(new RecordModel.PostBuildHook(
-                        declaringIface.getQualifiedName().toString(), hName, true));
-            } else {
-                if (pCount != 0) {
-                    support.error(hookMethod, "Default @PostBuild method '" + hName
-                            + "' must take 0 parameters (to initialize builder fields, use a static @PostBuild method taking "
-                            + builderSimpleName + ProcessorSupport.formatTypeArgs(typeParams) + ")");
-                    hasErrors = true;
-                    continue;
-                }
-                TypeElement declaringIface = (TypeElement) hookMethod.getEnclosingElement();
-                postBuildHooks.add(new RecordModel.PostBuildHook(
-                        declaringIface.getQualifiedName().toString(), hName, false));
-            }
+        if (!support.validatePostBuildHooks(
+                roElement,
+                postBuildCandidates,
+                seenPostBuildElements,
+                postBuildHooks,
+                expectedBuilderDisplay,
+                fullBuilderFqcn,
+                recordSimpleName,
+                builderSimpleName,
+                null,
+                typeParams,
+                isEcj,
+                pendingEcjChecks)) {
+            hasErrors = true;
         }
 
         Set<String> existingSingleArgMethodSigs = new LinkedHashSet<>();
@@ -215,7 +246,8 @@ final class RecordModelExtractor {
 
             if (paramCount == 1) {
                 ExecutableType resolvedOneArg = (ExecutableType) types.asMemberOf(roDeclaredType, method);
-                if (types.isSameType(types.erasure(resolvedOneArg.getParameterTypes().get(0)), erasedRoType)) {
+                TypeMirror p0 = resolvedOneArg.getParameterTypes().get(0);
+                if (p0 != null && types.isSameType(types.erasure(p0), erasedRoType)) {
                     if (mName.equals("from")) {
                         hasFromCollisionOnRecord = true;
                     } else if (mName.equals("copyOf")) {
@@ -226,7 +258,7 @@ final class RecordModelExtractor {
                 }
             }
 
-            if ((mName.equals("done") || mName.equals("doneFrozen") || mName.equals("__create") || mName.equals("_prepareDefault"))
+            if ((mName.equals("done") || mName.equals("doneFrozen") || mName.equals("_prepareForBuild") || mName.equals("_prepareDefault"))
                     && paramCount == 0) {
                 support.error(method, "Property name '" + mName + "' is reserved for generated builder methods");
                 hasErrors = true;
@@ -241,9 +273,10 @@ final class RecordModelExtractor {
                 }
                 ExecutableType resolved = (ExecutableType) types.asMemberOf(roDeclaredType, method);
                 TypeMirror retType = resolved.getReturnType();
-                if (!support.matchesGeneratedType(retType, packageName, builderSimpleName, roElement, null, typeParams)) {
+                if (!support.matchesGeneratedBuilderType(
+                        retType, fullBuilderFqcn, recordSimpleName, builderSimpleName, roElement, null, typeParams)) {
                     support.error(method, "cloneBuilder() must return "
-                            + builderSimpleName + ProcessorSupport.formatTypeArgs(typeParams)
+                            + expectedBuilderDisplay
                             + ", got " + ProcessorSupport.formatType(retType));
                     hasErrors = true;
                 }
@@ -259,7 +292,7 @@ final class RecordModelExtractor {
                 }
                 ExecutableType resolved = (ExecutableType) types.asMemberOf(roDeclaredType, method);
                 TypeMirror retType = resolved.getReturnType();
-                if (!types.isSameType(retType, roDeclaredType)) {
+                if (!support.isSameGenericElementType(retType, roDeclaredType, roElement, typeParams)) {
                     support.error(method, "freeze() must return " + ProcessorSupport.formatType(roDeclaredType)
                             + ", got " + ProcessorSupport.formatType(retType));
                     hasErrors = true;
@@ -288,28 +321,49 @@ final class RecordModelExtractor {
 
             ExecutableType resolved = (ExecutableType) types.asMemberOf(roDeclaredType, method);
             TypeMirror propType = resolved.getReturnType();
-            if (propType.getKind() == TypeKind.VOID) {
+            if (propType != null && propType.getKind() == TypeKind.VOID) {
                 support.error(method, "Record property getter '" + mName + "' must not return void");
                 hasErrors = true;
                 continue;
             }
+
+            String typeSource;
+            TypeKind effectiveKind;
+            boolean isArray;
+            boolean isPrimitiveArray;
             if (support.containsErrorType(propType)) {
-                if (!finalRound) {
-                    return ExtractionResult.deferred();
+                String intraResolved = intraSymbols != null
+                        ? intraSymbols.resolveErrorTypeSource(propType, ownerTypeParamNames)
+                        : null;
+                if (intraResolved == null) {
+                    if (!finalRound) {
+                        return ExtractionResult.deferred();
+                    }
+                    support.error(method, "Unresolved return type for property '" + mName + "': "
+                            + ProcessorSupport.formatType(propType));
+                    hasErrors = true;
+                    continue;
                 }
-                support.error(method, "Unresolved return type for property '" + mName + "': " + propType);
-                hasErrors = true;
-                continue;
+                typeSource = intraResolved;
+                isArray = intraResolved.endsWith("[]");
+                isPrimitiveArray = false;
+                effectiveKind = isArray ? TypeKind.ARRAY : TypeKind.DECLARED;
+            } else {
+                typeSource = ProcessorSupport.formatType(propType);
+                effectiveKind = propType.getKind();
+                isArray = effectiveKind == TypeKind.ARRAY;
+                isPrimitiveArray = isArray && ((ArrayType) propType).getComponentType().getKind().isPrimitive();
             }
 
             boolean nullable = ProcessorSupport.isNullableProperty(method, propType);
-            if (nullable && propType.getKind().isPrimitive()) {
+            if (nullable && effectiveKind.isPrimitive()) {
                 support.error(method, "@Nullable cannot be applied to primitive property '" + mName + "'");
                 hasErrors = true;
                 continue;
             }
 
-            if (mName.equals("from") && types.isSameType(types.erasure(propType), erasedRoType)) {
+            if (mName.equals("from") && !support.containsErrorType(propType)
+                    && types.isSameType(types.erasure(propType), erasedRoType)) {
                 hasFromCollisionOnBuilder = true;
             }
 
@@ -320,16 +374,19 @@ final class RecordModelExtractor {
                 hasErrors = true;
                 continue;
             }
-            String setterSig = setterName + "(" + types.erasure(propType).toString() + ")";
+            String erasedPropName = support.containsErrorType(propType)
+                    ? eraseSourceType(typeSource)
+                    : types.erasure(propType).toString();
+            String setterSig = setterName + "(" + erasedPropName + ")";
             if (existingSingleArgMethodSigs.contains(setterSig)) {
-                support.error(method, "Generated setter '" + setterName + "(" + ProcessorSupport.formatType(propType)
+                support.error(method, "Generated setter '" + setterName + "(" + typeSource
                         + ")' collides with an existing method on " + roSimpleName);
                 hasErrors = true;
                 continue;
             }
 
             ProcessorSupport.DefaultResolution defRes =
-                    support.resolvePropertyDefault(method, mName, propType, isDefault, packageName, finalRound);
+                    support.resolvePropertyDefault(method, mName, propType, typeSource, isDefault, packageName, finalRound);
             if (defRes.status() == ModelExtractor.Status.DEFERRED) {
                 return ExtractionResult.deferred();
             }
@@ -348,17 +405,15 @@ final class RecordModelExtractor {
                 continue;
             }
 
-            boolean isArray = propType.getKind() == TypeKind.ARRAY;
-            boolean isPrimitiveArray = isArray && ((ArrayType) propType).getComponentType().getKind().isPrimitive();
-            RecordModel.FreezeCopyKind freezeCopyKind = determineFreezeCopyKind(propType, isPrimitiveArray);
+            RecordModel.FreezeCopyKind freezeCopyKind = determineFreezeCopyKind(propType, typeSource, isPrimitiveArray);
 
             properties.put(mName, new RecordModel.PropertyModel(
                     mName,
                     setterName,
                     isSetName,
                     propType,
-                    ProcessorSupport.formatType(propType),
-                    propType.getKind(),
+                    typeSource,
+                    effectiveKind,
                     isArray,
                     isPrimitiveArray,
                     nullable,
@@ -394,11 +449,30 @@ final class RecordModelExtractor {
                 roElement));
     }
 
-    private static RecordModel.FreezeCopyKind determineFreezeCopyKind(TypeMirror propType, boolean isPrimitiveArray) {
+    private static String eraseSourceType(String typeSource) {
+        StringBuilder sb = new StringBuilder(typeSource.length());
+        int depth = 0;
+        for (int i = 0; i < typeSource.length(); i++) {
+            char c = typeSource.charAt(i);
+            if (c == '<') {
+                depth++;
+            } else if (c == '>') {
+                depth--;
+            } else if (depth == 0) {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static RecordModel.FreezeCopyKind determineFreezeCopyKind(
+            TypeMirror propType,
+            String typeSource,
+            boolean isPrimitiveArray) {
         if (isPrimitiveArray) {
             return RecordModel.FreezeCopyKind.PRIMITIVE_ARRAY;
         }
-        if (propType.getKind() == TypeKind.DECLARED) {
+        if (propType != null && propType.getKind() == TypeKind.DECLARED) {
             DeclaredType dt = (DeclaredType) propType;
             if (!dt.getTypeArguments().isEmpty() && dt.asElement() instanceof TypeElement te) {
                 String fqcn = te.getQualifiedName().toString();
@@ -411,6 +485,17 @@ final class RecordModelExtractor {
                 if ("java.util.Map".equals(fqcn)) {
                     return RecordModel.FreezeCopyKind.MAP;
                 }
+            }
+        }
+        if (typeSource != null && !typeSource.endsWith("[]")) {
+            if (typeSource.startsWith("java.util.List<")) {
+                return RecordModel.FreezeCopyKind.LIST;
+            }
+            if (typeSource.startsWith("java.util.Set<")) {
+                return RecordModel.FreezeCopyKind.SET;
+            }
+            if (typeSource.startsWith("java.util.Map<")) {
+                return RecordModel.FreezeCopyKind.MAP;
             }
         }
         return RecordModel.FreezeCopyKind.NONE;

@@ -5,13 +5,14 @@
 
 > *If you have a configuration problem and try to solve it with dependency injection (Spring, Guice, etc.), now you're likely to have two problems.*
 
-**`simpleJconfig`** is a zero-runtime-dependency Java library for declaring **typed configurations**, **immutable value objects**, and **ergonomic mutable records** as plain Java interfaces — backed by a compile-time **JSR 269 annotation processor** (with a JDK 8+ reflective runtime fallback).
+**`simpleJconfig`** is a zero-runtime-dependency Java library for declaring **typed configurations**, **immutable value objects**, and **ergonomic mutable records** as plain Java interfaces — backed by a compile-time **JSR 269 annotation processor** (tested continuously on both `javac` and Eclipse `ecj`, with a JDK 8+ reflective runtime fallback).
 
 ### Why `simpleJconfig`?
 
 - **Zero runtime dependencies** — `simpleJconfig-minimal` compiles cleanly to **JDK 8+** with no third-party jars.
 - **Zero-reflection compile-time codegen** — `@SimpleConfig` and `@SimpleRecord` generate plain, readable, JDK 8+ compatible Java classes (no Lombok compiler hacks, works out of the box in `javac`, Maven, and Eclipse `m2e-apt`).
-- **Named / keyword construction & copy-with-modify** — every config and record gets a fluent keyword builder and `cloneBuilder()` (Java's missing `{ rec with field = newVal }`).
+- **Collision-free `Sjc<TopLevel>` shadow namespaces** — every compilation unit `Foo.java` emits a single owned shadow file `SjcFoo.java` in the same package (mirroring nested enclosing types as `Sjc<Enclosing>` static containers and nesting `<Name>.Builder` inside `<Name>`). One `import static my.pkg.SjcFoo.*;` brings `<Name>.builder()` directly into scope while keeping sibling files (`Part1` vs `Part2`) completely isolated.
+- **Named / keyword construction & copy-with-modify** — every config and record gets `<Name>.builder()` and `cloneBuilder()` (Java's missing `{ rec with field = newVal }`).
 - **Real Java `default` methods as defaults** — use plain typed Java expressions (even referencing other properties in any order, evaluated safely with cycle detection), plus `@DefaultsToString`, `@DefaultsToInteger`, `@DefaultsToClass`, `@TransformBy`, and `@Derived`.
 - **Ergonomic mutable records (`@SimpleRecord`)** — when Java `record` gets in your way (no defaults, no keyword constructors, `final` fields blocking `cell.solvedDepsCount++`), `@SimpleRecord` gives you direct mutable fields, default constructors, `@PostBuild` hooks, detached immutable `freeze()` snapshots, and **fail-fast `hashCode()`** that throws until frozen.
 
@@ -21,9 +22,14 @@
 
 ### Convention Mode (`I<Name>RO` or `I<Name>` -> `<Name>.builder()`, Recommended)
 
-Declare a read-only interface prefixed with `I` (or `I...RO`, symmetric with `@SimpleRecord`):
+Declare a read-only interface prefixed with `I` (or `I...RO`, symmetric with `@SimpleRecord`), either top-level or grouped inside an outer holder class:
 
 ```java
+package my.app;
+
+import static my.app.SjcIMyDbConfigRO.*;
+
+import java.util.Properties;
 import me.mywiki.configurator.Derived;
 import me.mywiki.configurator.Nullable;
 import me.mywiki.configurator.PostBuild;
@@ -53,9 +59,11 @@ public interface IMyDbConfigRO { // or IMyDbConfig
 }
 ```
 
-At compile time, `simpleJconfig-processor` generates the immutable **`MyDbConfig`** class (even when nested inside an outer class — no ugly `Outer_` or `Impl` suffix!) and **`MyDbConfigBuilder`**:
+At compile time, `simpleJconfig-processor` generates `SjcIMyDbConfigRO.MyDbConfig` with nested `MyDbConfig.Builder`:
 
 ```java
+import static my.app.SjcIMyDbConfigRO.*;
+
 MyDbConfig prod = MyDbConfig.builder()
         .jdbcUrl("jdbc:postgresql://prod-db:5432/app")
         .username("app_user")
@@ -69,11 +77,18 @@ MyDbConfig standby = prod.cloneBuilder()
         .done();
 ```
 
-*(Note: `@SimpleConfig` and `@SimpleRecord` share the exact same builder, default, `@Nullable`, `@Derived`, `@TransformBy`, and `@PostBuild` pipeline — the only difference is that `@SimpleConfig` produces a **read-only** immutable object while `@SimpleRecord` enforces `I<Name>RO` and produces a **variable** mutable object with `freeze()` and fail-fast `hashCode()`. Legacy `@SimpleConfig` interfaces without an `I<Upper>` prefix continue generating `<FlatName>Impl` and `<FlatName>Builder` for full backward compatibility.)*
+### Grouping Multiple Types Inside an Outer Class (Shadow Hierarchy)
+
+When interfaces are nested inside an outer class (for example `Day07DataStructures`), all generated `@SimpleConfig` and `@SimpleRecord` types for that file are emitted together into `SjcDay07DataStructures.java`:
+
+- `Day07DataStructures.ISolvingContextRO` -> `SjcDay07DataStructures.SolvingContext` (and `SolvingContext.Builder`)
+- `Day07DataStructures.CellState.ISolvedRO` -> `SjcDay07DataStructures.SjcCellState.Solved` (and `Solved.Builder`)
+
+Another file in the **same package** (say `Day07Part2.java`) can define its own `ICellRO` and `ISolvingContextRO` inside `SjcDay07Part2.java` with zero package-level collisions — each consumer simply imports `import static ...SjcDay07DataStructures.*;` or `import static ...SjcDay07Part2.*;`.
 
 ### Paired-Interface Mode (Classic Contract)
 
-Prefer separating the reader and builder interfaces (the original `simpleJconfig` design)? Point `@SimpleConfig` at your builder interface and use `Configurator.builderFor(...)`:
+Prefer separating the reader and builder interfaces (the original `simpleJconfig` design)? Point `@SimpleConfig` at your builder interface and use `Configurator.configBuilderFor(...)`:
 
 ```java
 @SimpleConfig(builder = MyDbConfigBuilder.class)
@@ -95,14 +110,14 @@ public interface MyDbConfigBuilder {
 
 // Uses generated zero-reflection factory via ClassValue<MethodHandle>,
 // transparently falling back to ReflectiveConfigurator when APT is not used:
-MyDbConfig cfg = Configurator.builderFor(MyDbConfig.class, MyDbConfigBuilder.class)
+MyDbConfig cfg = Configurator.configBuilderFor(MyDbConfig.class, MyDbConfigBuilder.class)
         .jdbcUrl("jdbc:postgresql://localhost:5432/dev")
         .username("dev")
         .password("dev")
         .done();
 ```
 
-Value transformation functions (`@TransformBy(_fun = MyDecryptor.class)` implementing `Function<T, T>`) let you normalize, trim, or decrypt secrets automatically as values enter the builder.
+Value transformation functions (`@TransformBy(_fun = MyDecryptor.class)` implementing `Function<I, O>`) let you normalize, trim, or decrypt secrets automatically as values enter the builder.
 
 ---
 
@@ -113,6 +128,10 @@ Java `record`s are great for pure data tuples, but painful for algorithms and st
 With `@SimpleRecord`, you declare a read-only interface following the mandatory **`I<Name>RO`** convention:
 
 ```java
+package my.algo;
+
+import static my.algo.SjcGraphTypes.*;
+
 import java.util.ArrayList;
 import java.util.List;
 import me.mywiki.configurator.Derived;
@@ -122,44 +141,49 @@ import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToClass;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToInteger;
 import me.mywiki.configurator.SimpleRecord;
 
-@SimpleRecord
-public interface ICellRO {
-    int row();
-    int col();
-    @DefaultsToInteger(val = 1) int weight();
-    @DefaultsToClass(val = ArrayList.class) List<String> deps();
-    default int solvedDepsCount() { return 0; }
-    int[] coords();
-    @Nullable String note(); // explicitly optional/nullable; all other fields must be assigned & non-null
+public class GraphTypes {
 
-    @Derived
-    default String key() { return row() + ":" + col(); }
+    @SimpleRecord
+    public interface ICellRO {
+        int row();
+        int col();
+        @DefaultsToInteger(val = 1) int weight();
+        @DefaultsToClass(val = ArrayList.class) List<String> deps();
+        default int solvedDepsCount() { return 0; }
+        int[] coords();
+        @Nullable String note(); // explicitly optional/nullable; all other fields must be assigned & non-null
 
-    // Optional on the RO interface (always generated on Cell regardless)
-    CellBuilder cloneBuilder();
-    ICellRO freeze();
+        @Derived
+        default String key() { return row() + ":" + col(); }
 
-    // Runs on the partially constructed builder AFTER all defaults are populated,
-    // and BEFORE final completeness/non-null validation constructs Cell!
-    @PostBuild
-    static void init(CellBuilder b) {
-        if ((!b.isCoordsSet() || b.coords() == null) && b.isRowSet() && b.isColSet()) {
-            b.coords(new int[] { b.row(), b.col() });
+        // Optional on the RO interface (always generated on Cell and frozen snapshots regardless)
+        Cell.Builder cloneBuilder();
+        ICellRO freeze();
+
+        // Runs on the partially constructed builder AFTER all defaults are populated,
+        // and BEFORE final completeness/non-null validation constructs Cell!
+        @PostBuild
+        static void init(Cell.Builder b) {
+            if ((!b.isCoordsSet() || b.coords() == null) && b.isRowSet() && b.isColSet()) {
+                b.coords(new int[] { b.row(), b.col() });
+            }
         }
-    }
 
-    @PostBuild
-    default void validate() {
-        if (weight() < 0) {
-            throw new IllegalArgumentException("weight must be >= 0");
+        @PostBuild
+        default void validate() {
+            if (weight() < 0) {
+                throw new IllegalArgumentException("weight must be >= 0");
+            }
         }
     }
 }
 ```
 
-The processor generates **`Cell`** (implementing `ICellRO`) and **`CellBuilder`**:
+The processor generates `SjcGraphTypes.Cell` (implementing `ICellRO`) with nested `Cell.Builder`:
 
 ```java
+import static my.algo.SjcGraphTypes.*;
+
 // 1. Keyword construction via builder (illegal states are unrepresentable!)
 //    If any non-@Nullable field is still unassigned or null after defaults + @PostBuild,
 //    done() throws MissingPropertyException BEFORE Cell is ever allocated.
@@ -186,11 +210,9 @@ Set<ICellRO> visited = new HashSet<>();
 visited.add(frozen);                     // safe! value-based hashCode() & symmetric equals()
 ```
 
-*(Note: `new Cell()` is also generated and runs through the exact same validated builder pipeline — succeeding whenever defaults and `@PostBuild` cover all non-`@Nullable` fields, and failing fast with `MissingPropertyException` otherwise.)*
-
 ### Algebraic Sum Types with Sealed Interfaces (Java 21+)
 
-Combine `sealed interface` with `@SimpleRecord` on `non-sealed` `I*RO` variants for exhaustive `switch` pattern matching across both mutable and frozen instances:
+Combine `sealed interface` with `@SimpleRecord` / `@SimpleConfig` on `non-sealed` `I*RO` variants for exhaustive `switch` pattern matching across both mutable and frozen instances:
 
 ```java
 public sealed interface CellState permits CellState.ISolvedRO, CellState.IPendingDepsRO {
@@ -224,8 +246,8 @@ String describe(CellState state) {
 
 | Artifact | Target Bytecode | Runtime Dependencies | Use Case |
 | :--- | :--- | :--- | :--- |
-| `me.mywiki:simpleJconfig-minimal` | `--release 8` | **None** | Runtime annotations (`@SimpleConfig`, `@SimpleRecord`, `@PostBuild`, `@Derived`), `Configurator`, and `ReflectiveConfigurator` for JDK 8+ projects (including non-APT usage). |
-| `me.mywiki:simpleJconfig-processor` | `--release 17` *(emits JDK 8+ source)* | **None** | Compile-time JSR 269 annotation processor for `@SimpleConfig` and `@SimpleRecord`. |
+| `me.mywiki:simpleJconfig-minimal` | `--release 8` | **None** | Runtime annotations (`@SimpleConfig`, `@SimpleRecord`, `@PostBuild`, `@Nullable`, `@Derived`), `Configurator`, and `ReflectiveConfigurator` for JDK 8+ projects (including non-APT usage). |
+| `me.mywiki:simpleJconfig-processor` | `--release 17` *(emits JDK 8+ source)* | **None** | Unified compile-time JSR 269 annotation processor for `@SimpleConfig` and `@SimpleRecord`. |
 | `me.mywiki:simpleJconfig` (`pom`) | JDK 17+ | `minimal` + `processor` | Convenience bundle combining both modules. |
 | `me.mywiki:simpleJconfig-examples` | `--release 17` | Test-only | End-to-end Maven APT examples & integration tests. |
 
@@ -234,11 +256,16 @@ String describe(CellState state) {
 > **Java 23+ note:** Starting in JDK 23, `javac` no longer executes annotation processors from the regular classpath implicitly. Declaring `simpleJconfig-processor` inside `<annotationProcessorPaths>` keeps the processor off your runtime classpath and works cleanly across Java 17–25 and Eclipse.
 
 ```xml
+<properties>
+  <simplejconfig.version>0.5.0-SNAPSHOT</simplejconfig.version>
+  <m2e.apt.activation>jdt_apt</m2e.apt.activation>
+</properties>
+
 <dependencies>
   <dependency>
     <groupId>me.mywiki</groupId>
     <artifactId>simpleJconfig-minimal</artifactId>
-    <version>0.4.0-SNAPSHOT</version>
+    <version>${simplejconfig.version}</version>
   </dependency>
 </dependencies>
 
@@ -253,7 +280,7 @@ String describe(CellState state) {
           <path>
             <groupId>me.mywiki</groupId>
             <artifactId>simpleJconfig-processor</artifactId>
-            <version>0.4.0-SNAPSHOT</version>
+            <version>${simplejconfig.version}</version>
           </path>
         </annotationProcessorPaths>
       </configuration>
@@ -264,19 +291,19 @@ String describe(CellState state) {
 
 ### JDK 8+ Reflective-Only Usage (No Annotation Processing)
 
-If your project runs on Java 8–16 or prefers not to enable APT, depend only on `me.mywiki:simpleJconfig-minimal` and use `ReflectiveConfigurator.configBuilderFor(MyConfig.class, MyConfigBuilder.class)` (or `Configurator.builderFor(...)`).
+If your project runs on Java 8–16 or prefers not to enable APT, depend only on `me.mywiki:simpleJconfig-minimal` and use `ReflectiveConfigurator.configBuilderFor(MyConfig.class, MyConfigBuilder.class)` (or `Configurator.configBuilderFor(...)`).
 
 ---
 
 ## Building from Source
 
-Requires JDK 17+ and Maven 3.9+:
+Requires JDK 17+ and Maven 3.9+ (the reactor version is controlled from a single `<revision>` property in the root `pom.xml`):
 
 ```bash
-mvn clean test
+mvn clean verify
 ```
 
-To install the `0.4.0-SNAPSHOT` artifacts into your local `~/.m2` repository:
+To install the artifacts into your local `~/.m2` repository:
 
 ```bash
 mvn clean install

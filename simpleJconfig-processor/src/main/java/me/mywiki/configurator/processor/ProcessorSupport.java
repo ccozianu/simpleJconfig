@@ -1,6 +1,7 @@
 package me.mywiki.configurator.processor;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -35,17 +36,299 @@ import me.mywiki.configurator.PostBuild;
 import me.mywiki.configurator.ReflectiveConfigurator;
 
 /**
- * Shared JSR 269 type, annotation, default-value, and transformer validation helpers
- * used by both {@link ModelExtractor} and {@link RecordModelExtractor}.
+ * Shared JSR 269 shadow-namespace placement, intra-unit symbol resolution, type/annotation helpers,
+ * default-value resolution, and {@code @PostBuild} validation used by {@link ModelExtractor}
+ * and {@link RecordModelExtractor}.
  */
 final class ProcessorSupport {
 
+    static final String SHADOW_PREFIX = "Sjc";
     static final String DERIVED_FQCN = Derived.class.getCanonicalName();
     static final String POST_BUILD_FQCN = PostBuild.class.getCanonicalName();
     static final String DEFAULTS_TO_STRING_FQCN = ReflectiveConfigurator.DefaultsToString.class.getCanonicalName();
     static final String DEFAULTS_TO_INTEGER_FQCN = ReflectiveConfigurator.DefaultsToInteger.class.getCanonicalName();
     static final String DEFAULTS_TO_CLASS_FQCN = ReflectiveConfigurator.DefaultsToClass.class.getCanonicalName();
     static final String TRANSFORM_BY_FQCN = ReflectiveConfigurator.TransformBy.class.getCanonicalName();
+
+    record ShadowContainer(String simpleName, boolean isPublic) {
+    }
+
+    record ShadowPlacement(
+            TypeElement topLevel,
+            String packageName,
+            String shadowRootSimpleName,
+            String shadowRootFqcn,
+            boolean shadowRootPublic,
+            List<ShadowContainer> intermediateContainers,
+            String containerQualifiedName,
+            Set<String> enclosingShadowSimpleNames) {
+    }
+
+    record PendingEcjHookCheck(
+            String ifaceFqcn,
+            String methodName,
+            String fullBuilderFqcn,
+            String generatedSimpleName,
+            String builderSimpleName,
+            String expectedBuilderDisplay,
+            List<ConfigModel.TypeParam> typeParams) {
+    }
+
+    record IntraUnitSymbol(
+            String simpleName,
+            String qualifiedName,
+            int typeParamCount) {
+    }
+
+    /**
+     * Symbol table of sibling classes being generated inside the same {@code Sjc<TopLevel>} compilation unit,
+     * allowing intra-unit references (e.g. {@code Cell target()}, {@code List<Cell> cells()}) to resolve in Round 1.
+     */
+    final class IntraUnitSymbols {
+        private final String packageName;
+        private final Map<String, IntraUnitSymbol> uniqueBySimpleName = new LinkedHashMap<>();
+        private final Set<String> ambiguousSimpleNames = new LinkedHashSet<>();
+        private final List<IntraUnitSymbol> allSymbols = new ArrayList<>();
+
+        IntraUnitSymbols(String packageName) {
+            this.packageName = packageName;
+        }
+
+        void register(String simpleName, String qualifiedName, int typeParamCount) {
+            IntraUnitSymbol sym = new IntraUnitSymbol(simpleName, qualifiedName, typeParamCount);
+            allSymbols.add(sym);
+            if (!ambiguousSimpleNames.contains(simpleName)) {
+                IntraUnitSymbol prev = uniqueBySimpleName.put(simpleName, sym);
+                if (prev != null && !prev.qualifiedName().equals(qualifiedName)) {
+                    uniqueBySimpleName.remove(simpleName);
+                    ambiguousSimpleNames.add(simpleName);
+                }
+            }
+        }
+
+        IntraUnitSymbol lookupRawToken(String rawToken) {
+            if (!rawToken.contains(".")) {
+                return uniqueBySimpleName.get(rawToken);
+            }
+            IntraUnitSymbol matched = null;
+            for (IntraUnitSymbol sym : allSymbols) {
+                if (sym.qualifiedName().equals(rawToken) || sym.qualifiedName().endsWith("." + rawToken)) {
+                    if (matched != null && !matched.qualifiedName().equals(sym.qualifiedName())) {
+                        return null;
+                    }
+                    matched = sym;
+                }
+            }
+            return matched;
+        }
+
+        /**
+         * Attempts to format {@code type} containing {@link TypeKind#ERROR} leaves using intra-unit sibling symbols.
+         * Returns {@code null} if any unresolved part is outside this compilation unit.
+         */
+        String resolveErrorTypeSource(TypeMirror type, Set<String> ownerTypeParams) {
+            if (type == null || allSymbols.isEmpty()) {
+                return null;
+            }
+            return switch (type.getKind()) {
+                case ARRAY -> {
+                    TypeMirror comp = ((ArrayType) type).getComponentType();
+                    String resolvedComp = containsErrorType(comp)
+                            ? resolveErrorTypeSource(comp, ownerTypeParams)
+                            : formatType(comp);
+                    yield resolvedComp == null ? null : resolvedComp + "[]";
+                }
+                case WILDCARD -> {
+                    WildcardType wt = (WildcardType) type;
+                    if (wt.getExtendsBound() != null) {
+                        TypeMirror b = wt.getExtendsBound();
+                        String rb = containsErrorType(b) ? resolveErrorTypeSource(b, ownerTypeParams) : formatType(b);
+                        yield rb == null ? null : "? extends " + rb;
+                    }
+                    if (wt.getSuperBound() != null) {
+                        TypeMirror b = wt.getSuperBound();
+                        String rb = containsErrorType(b) ? resolveErrorTypeSource(b, ownerTypeParams) : formatType(b);
+                        yield rb == null ? null : "? super " + rb;
+                    }
+                    yield "?";
+                }
+                case DECLARED -> {
+                    DeclaredType dt = (DeclaredType) type;
+                    if (dt.getEnclosingType() != null
+                            && dt.getEnclosingType().getKind() != TypeKind.NONE
+                            && containsErrorType(dt.getEnclosingType())) {
+                        yield null;
+                    }
+                    TypeElement te = (TypeElement) dt.asElement();
+                    List<? extends TypeMirror> args = dt.getTypeArguments();
+                    StringBuilder sb = new StringBuilder();
+                    TypeMirror enc = dt.getEnclosingType();
+                    if (enc != null && enc.getKind() == TypeKind.DECLARED
+                            && !((DeclaredType) enc).getTypeArguments().isEmpty()) {
+                        sb.append(formatType(enc)).append('.').append(te.getSimpleName());
+                    } else {
+                        sb.append(te.getQualifiedName());
+                    }
+                    sb.append('<');
+                    for (int i = 0; i < args.size(); i++) {
+                        if (i > 0) {
+                            sb.append(", ");
+                        }
+                        TypeMirror arg = args.get(i);
+                        String ra = containsErrorType(arg) ? resolveErrorTypeSource(arg, ownerTypeParams) : formatType(arg);
+                        if (ra == null) {
+                            yield null;
+                        }
+                        sb.append(ra);
+                    }
+                    sb.append('>');
+                    yield sb.toString();
+                }
+                case ERROR -> resolveErrorTokenText(stripLeadingTypeAnnotations(type.toString().trim()), ownerTypeParams);
+                default -> null;
+            };
+        }
+
+        private String resolveErrorTokenText(String text, Set<String> ownerTypeParams) {
+            String t = stripLeadingTypeAnnotations(text);
+            if (t.endsWith("[]")) {
+                String elem = resolveSimpleArgToken(t.substring(0, t.length() - 2).trim(), ownerTypeParams);
+                return elem == null ? null : elem + "[]";
+            }
+            int lt = t.indexOf('<');
+            if (lt < 0) {
+                IntraUnitSymbol sym = lookupRawToken(t);
+                if (sym == null || sym.typeParamCount() != 0) {
+                    return null;
+                }
+                return sym.qualifiedName();
+            }
+            if (!t.endsWith(">")) {
+                return null;
+            }
+            String raw = stripLeadingTypeAnnotations(t.substring(0, lt).trim());
+            List<String> argTokens = splitTopLevelTypeArgs(t.substring(lt + 1, t.length() - 1));
+            if (argTokens == null) {
+                return null;
+            }
+            final String baseQualifiedName;
+            IntraUnitSymbol sym = lookupRawToken(raw);
+            if (sym != null) {
+                if (sym.typeParamCount() != argTokens.size()) {
+                    return null;
+                }
+                baseQualifiedName = sym.qualifiedName();
+            } else {
+                TypeElement existingGeneric = resolveExistingType(raw);
+                if (existingGeneric == null || existingGeneric.getTypeParameters().size() != argTokens.size()) {
+                    return null;
+                }
+                baseQualifiedName = existingGeneric.getQualifiedName().toString();
+            }
+            StringBuilder sb = new StringBuilder(baseQualifiedName).append('<');
+            for (int i = 0; i < argTokens.size(); i++) {
+                if (i > 0) {
+                    sb.append(", ");
+                }
+                String resolvedArg = resolveSimpleArgToken(argTokens.get(i), ownerTypeParams);
+                if (resolvedArg == null) {
+                    return null;
+                }
+                sb.append(resolvedArg);
+            }
+            sb.append('>');
+            return sb.toString();
+        }
+
+        private TypeElement resolveExistingType(String raw) {
+            TypeElement direct = elements.getTypeElement(raw);
+            if (direct != null) {
+                return direct;
+            }
+            if (!raw.contains(".")) {
+                if (!packageName.isEmpty()) {
+                    TypeElement samePkg = elements.getTypeElement(packageName + "." + raw);
+                    if (samePkg != null) {
+                        return samePkg;
+                    }
+                }
+                TypeElement inLang = elements.getTypeElement("java.lang." + raw);
+                if (inLang != null) {
+                    return inLang;
+                }
+                TypeElement inUtil = elements.getTypeElement("java.util." + raw);
+                if (inUtil != null) {
+                    return inUtil;
+                }
+            }
+            return null;
+        }
+
+        private String resolveSimpleArgToken(String token, Set<String> ownerTypeParams) {
+            String t = stripLeadingTypeAnnotations(token.trim());
+            if ("?".equals(t)) {
+                return "?";
+            }
+            if (t.startsWith("? extends ")) {
+                String b = resolveSimpleArgToken(t.substring("? extends ".length()), ownerTypeParams);
+                return b == null ? null : "? extends " + b;
+            }
+            if (t.startsWith("? super ")) {
+                String b = resolveSimpleArgToken(t.substring("? super ".length()), ownerTypeParams);
+                return b == null ? null : "? super " + b;
+            }
+            if (isPrimitiveKeyword(t)) {
+                return t;
+            }
+            if (ownerTypeParams != null && ownerTypeParams.contains(t)) {
+                return t;
+            }
+            if (!t.contains("<") && !t.endsWith("[]")) {
+                // Consistent precedence: intra-unit sibling -> explicit FQCN -> same-package -> java.lang
+                IntraUnitSymbol sibling = lookupRawToken(t);
+                if (sibling != null && sibling.typeParamCount() == 0) {
+                    return sibling.qualifiedName();
+                }
+                TypeElement existing = resolveExistingType(t);
+                if (existing != null && existing.getTypeParameters().isEmpty()) {
+                    return existing.getQualifiedName().toString();
+                }
+            }
+            return resolveErrorTokenText(t, ownerTypeParams);
+        }
+
+        private static boolean isPrimitiveKeyword(String s) {
+            return switch (s) {
+                case "boolean", "byte", "short", "char", "int", "long", "float", "double" -> true;
+                default -> false;
+            };
+        }
+
+        private static String stripLeadingTypeAnnotations(String s) {
+            String cur = s.trim();
+            while (cur.startsWith("@")) {
+                int i = 1;
+                int parens = 0;
+                while (i < cur.length()) {
+                    char c = cur.charAt(i);
+                    if (c == '(') {
+                        parens++;
+                    } else if (c == ')') {
+                        parens--;
+                        if (parens == 0) {
+                            i++;
+                            break;
+                        }
+                    } else if (parens == 0 && Character.isWhitespace(c)) {
+                        break;
+                    }
+                    i++;
+                }
+                cur = cur.substring(i).trim();
+            }
+            return cur;
+        }
+    }
 
     record DefaultResolution(
             ModelExtractor.Status status,
@@ -91,6 +374,65 @@ final class ProcessorSupport {
     final TypeElement integerType;
     final TypeElement functionType;
 
+    IntraUnitSymbols createIntraUnitSymbols(String packageName) {
+        return new IntraUnitSymbols(packageName);
+    }
+
+    boolean hasUnresolvedTypeParamBounds(TypeElement typeElement) {
+        for (TypeParameterElement tp : typeElement.getTypeParameters()) {
+            for (TypeMirror b : tp.getBounds()) {
+                if (containsErrorType(b)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    static Set<String> typeParamNameSet(List<ConfigModel.TypeParam> typeParams) {
+        Set<String> names = new LinkedHashSet<>();
+        for (ConfigModel.TypeParam tp : typeParams) {
+            names.add(tp.name());
+        }
+        return names;
+    }
+
+    boolean isSameGenericElementType(
+            TypeMirror actual,
+            DeclaredType expectedDeclared,
+            TypeElement expectedElement,
+            List<ConfigModel.TypeParam> expectedTypeParams) {
+        if (actual == null) {
+            return false;
+        }
+        if (types.isSameType(actual, expectedDeclared)) {
+            return true;
+        }
+        if (actual.getKind() != TypeKind.DECLARED) {
+            return false;
+        }
+        DeclaredType dt = (DeclaredType) actual;
+        if (!dt.asElement().equals(expectedElement)) {
+            return false;
+        }
+        List<? extends TypeMirror> args = dt.getTypeArguments();
+        if (args.size() != expectedTypeParams.size()) {
+            return false;
+        }
+        for (int i = 0; i < args.size(); i++) {
+            TypeMirror arg = args.get(i);
+            if (arg.getKind() != TypeKind.TYPEVAR) {
+                return false;
+            }
+            Element tvEl = ((TypeVariable) arg).asElement();
+            if (!tvEl.getSimpleName().contentEquals(expectedTypeParams.get(i).name())
+                    || !expectedElement.equals(tvEl.getEnclosingElement())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     ProcessorSupport(Elements elements, Types types, Messager messager) {
         this.elements = elements;
         this.types = types;
@@ -101,10 +443,63 @@ final class ProcessorSupport {
         this.functionType = elements.getTypeElement("java.util.function.Function");
     }
 
+    /**
+     * Computes the {@code Sjc<TopLevel>} shadow placement for an annotated interface, or returns {@code null}
+     * after emitting a diagnostic if the interface is declared locally inside a method/constructor.
+     */
+    ShadowPlacement computeShadowPlacement(TypeElement iface) {
+        List<TypeElement> chain = new ArrayList<>();
+        Element cur = iface;
+        while (cur != null && cur.getKind() != ElementKind.PACKAGE) {
+            if (!(cur instanceof TypeElement te)) {
+                error(iface, "Annotated interface must be a top-level or static member interface, not a local type");
+                return null;
+            }
+            chain.add(te);
+            cur = cur.getEnclosingElement();
+        }
+        Collections.reverse(chain);
+        TypeElement topLevel = chain.get(0);
+        String packageName = packageOf(topLevel);
+        String shadowRootSimpleName = SHADOW_PREFIX + topLevel.getSimpleName();
+        String shadowRootFqcn = qualify(packageName, shadowRootSimpleName);
+        boolean shadowRootPublic = topLevel.getModifiers().contains(Modifier.PUBLIC);
+
+        List<ShadowContainer> intermediate = new ArrayList<>();
+        Set<String> enclosingShadowNames = new LinkedHashSet<>();
+        enclosingShadowNames.add(shadowRootSimpleName);
+
+        StringBuilder containerFqcn = new StringBuilder(shadowRootFqcn);
+        // chain = [T_0, T_1, ..., T_{m-1}, iface]. Intermediate shadow containers mirror T_1 .. T_{m-1}.
+        for (int i = 1; i < chain.size() - 1; i++) {
+            TypeElement mid = chain.get(i);
+            String midShadowName = SHADOW_PREFIX + mid.getSimpleName();
+            boolean midPublic = mid.getModifiers().contains(Modifier.PUBLIC);
+            intermediate.add(new ShadowContainer(midShadowName, midPublic));
+            enclosingShadowNames.add(midShadowName);
+            containerFqcn.append('.').append(midShadowName);
+        }
+
+        return new ShadowPlacement(
+                topLevel,
+                packageName,
+                shadowRootSimpleName,
+                shadowRootFqcn,
+                shadowRootPublic,
+                List.copyOf(intermediate),
+                containerFqcn.toString(),
+                Set.copyOf(enclosingShadowNames));
+    }
+
+    static String qualify(String pkg, String simpleName) {
+        return pkg.isEmpty() ? simpleName : pkg + "." + simpleName;
+    }
+
     DefaultResolution resolvePropertyDefault(
             ExecutableElement method,
             String propName,
             TypeMirror propType,
+            String propTypeSource,
             boolean isDefault,
             String packageName,
             boolean finalRound) {
@@ -169,9 +564,9 @@ final class ProcessorSupport {
                         + " must have an accessible no-arg constructor");
                 return DefaultResolution.error();
             }
-            if (!isDefaultClassCompatible(clsEl, propType)) {
+            if (!isDefaultClassCompatible(clsEl, propType, propTypeSource)) {
                 error(method, "Property '" + propName + "': @DefaultsToClass value " + clsEl.getQualifiedName()
-                        + " is not safely assignable to " + formatType(propType));
+                        + " is not safely assignable to " + propTypeSource);
                 return DefaultResolution.error();
             }
             return DefaultResolution.ok(
@@ -244,6 +639,133 @@ final class ProcessorSupport {
     }
 
     /**
+     * Validates all {@code @PostBuild} methods on {@code ownerElement} (both 1-arg {@code static} builder hooks
+     * and 0-arg {@code default} validation hooks), handling Eclipse ECJ's Round 1 quirk on generic nested builders.
+     */
+    boolean validatePostBuildHooks(
+            TypeElement ownerElement,
+            List<ExecutableElement> postBuildCandidates,
+            Set<ExecutableElement> seenPostBuildElements,
+            List<RecordModel.PostBuildHook> outHooks,
+            String expectedBuilderDisplay,
+            String fullBuilderFqcn,
+            String generatedSimpleName,
+            String builderSimpleName,
+            TypeElement pairedBuilderElement,
+            List<ConfigModel.TypeParam> typeParams,
+            boolean isEcj,
+            List<PendingEcjHookCheck> pendingEcjChecks) {
+        boolean ok = true;
+        for (ExecutableElement hookMethod : postBuildCandidates) {
+            seenPostBuildElements.add(hookMethod);
+            Set<Modifier> mods = hookMethod.getModifiers();
+            boolean isStatic = mods.contains(Modifier.STATIC);
+            boolean isDefault = hookMethod.isDefault();
+            String hName = hookMethod.getSimpleName().toString();
+
+            if (mods.contains(Modifier.PRIVATE)) {
+                error(hookMethod, "@PostBuild method '" + hName + "' must not be private");
+                ok = false;
+                continue;
+            }
+            if (!isStatic && !isDefault) {
+                error(hookMethod, "@PostBuild method '" + hName + "' must be either static (taking "
+                        + expectedBuilderDisplay + ") or default (0 parameters)");
+                ok = false;
+                continue;
+            }
+            TypeMirror hookRet = hookMethod.getReturnType();
+            if (hookRet == null || hookRet.getKind() != TypeKind.VOID) {
+                error(hookMethod, "@PostBuild method '" + hName + "' must return void");
+                ok = false;
+                continue;
+            }
+
+            int pCount = hookMethod.getParameters().size();
+            TypeElement declaringIface = (TypeElement) hookMethod.getEnclosingElement();
+            if (isStatic) {
+                // Eclipse ECJ drops unresolved QualifiedParameterizedTypeReference parameters (e.g. Box.Builder<T>)
+                // in Round 1, reporting pCount == 0 while preserving method type parameters. Defer validation to Round 2.
+                if (isEcj
+                        && pairedBuilderElement == null
+                        && pCount == 0
+                        && !typeParams.isEmpty()
+                        && hookMethod.getTypeParameters().size() == typeParams.size()) {
+                    pendingEcjChecks.add(new PendingEcjHookCheck(
+                            declaringIface.getQualifiedName().toString(),
+                            hName,
+                            fullBuilderFqcn,
+                            generatedSimpleName,
+                            builderSimpleName,
+                            expectedBuilderDisplay,
+                            typeParams));
+                    outHooks.add(new RecordModel.PostBuildHook(
+                            declaringIface.getQualifiedName().toString(), hName, true));
+                    continue;
+                }
+                if (pCount != 1) {
+                    error(hookMethod, "Static @PostBuild method '" + hName + "' must take 1 parameter of type "
+                            + expectedBuilderDisplay);
+                    ok = false;
+                    continue;
+                }
+                TypeMirror paramType = hookMethod.getParameters().get(0).asType();
+                boolean matchesBuilder = (pairedBuilderElement != null)
+                        ? matchesPairedBuilderHookParam(paramType, pairedBuilderElement, hookMethod, typeParams)
+                        : matchesGeneratedBuilderType(
+                                paramType, fullBuilderFqcn, generatedSimpleName, builderSimpleName,
+                                ownerElement, hookMethod, typeParams);
+                if (!matchesBuilder) {
+                    error(hookMethod, "Static @PostBuild method '" + hName + "' parameter must be "
+                            + expectedBuilderDisplay
+                            + " (acts on the partially constructed builder, not the constructed object), got "
+                            + formatType(paramType));
+                    ok = false;
+                    continue;
+                }
+                outHooks.add(new RecordModel.PostBuildHook(
+                        declaringIface.getQualifiedName().toString(), hName, true));
+            } else {
+                if (pCount != 0) {
+                    error(hookMethod, "Default @PostBuild method '" + hName
+                            + "' must take 0 parameters (to initialize builder fields, use a static @PostBuild method taking "
+                            + expectedBuilderDisplay + ")");
+                    ok = false;
+                    continue;
+                }
+                outHooks.add(new RecordModel.PostBuildHook(
+                        declaringIface.getQualifiedName().toString(), hName, false));
+            }
+        }
+        return ok;
+    }
+
+    boolean matchesPairedBuilderHookParam(
+            TypeMirror paramType,
+            TypeElement pairedBuilderElement,
+            ExecutableElement hookMethod,
+            List<ConfigModel.TypeParam> typeParams) {
+        if (paramType == null || paramType.getKind() != TypeKind.DECLARED) {
+            return false;
+        }
+        DeclaredType dt = (DeclaredType) paramType;
+        if (!dt.asElement().equals(pairedBuilderElement)) {
+            return false;
+        }
+        List<? extends TypeMirror> args = dt.getTypeArguments();
+        List<? extends TypeParameterElement> expected = hookMethod.getTypeParameters();
+        if (args.size() != typeParams.size() || expected.size() != typeParams.size()) {
+            return false;
+        }
+        for (int i = 0; i < expected.size(); i++) {
+            if (!types.isSameType(args.get(i), expected.get(i).asType())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * Collects all non-static, non-private methods on {@code iface} and its superinterfaces,
      * keying by full erased parameter signature so same-arity overloads never clobber each other
      * while subinterface overrides properly replace superinterface declarations.
@@ -292,7 +814,8 @@ final class ProcessorSupport {
                 if (i > 0) {
                     sb.append(',');
                 }
-                sb.append(types.erasure(params.get(i)).toString());
+                TypeMirror pt = params.get(i);
+                sb.append(pt == null ? "<error>" : types.erasure(pt).toString());
             }
         } catch (IllegalArgumentException ex) {
             List<? extends VariableElement> params = method.getParameters();
@@ -300,26 +823,44 @@ final class ProcessorSupport {
                 if (i > 0) {
                     sb.append(',');
                 }
-                sb.append(types.erasure(params.get(i).asType()).toString());
+                TypeMirror pt = params.get(i).asType();
+                sb.append(pt == null ? "<error>" : types.erasure(pt).toString());
             }
         }
         sb.append(')');
         return sb.toString();
     }
 
-    boolean matchesGeneratedType(
+    /**
+     * Checks whether {@code actualType} matches a nested generated builder {@code <FullContainer>.<Class>.<Builder>}
+     * either as an unresolved Round 1 {@link TypeKind#ERROR} suffix (e.g. {@code Cell.Builder},
+     * {@code SjcOuter.Cell.Builder}, {@code Builder}) or as a resolved Round 2 {@link TypeKind#DECLARED} type.
+     */
+    boolean matchesGeneratedBuilderType(
             TypeMirror actualType,
-            String packageName,
-            String targetSimpleName,
+            String fullBuilderFqcn,
+            String generatedSimpleName,
+            String builderSimpleName,
             TypeElement ownerElement,
             ExecutableElement methodScope,
             List<ConfigModel.TypeParam> typeParams) {
-        String fqcn = packageName.isEmpty() ? targetSimpleName : packageName + "." + targetSimpleName;
+        if (actualType == null) {
+            return false;
+        }
         if (actualType.getKind() == TypeKind.ERROR) {
             String text = actualType.toString().trim();
             int lt = text.indexOf('<');
             String raw = lt >= 0 ? text.substring(0, lt).trim() : text;
-            if (!raw.equals(targetSimpleName) && !raw.equals(fqcn)) {
+            String nestedPair = generatedSimpleName + "." + builderSimpleName;
+            boolean nameMatches = raw.equals(builderSimpleName)
+                    || raw.equals(nestedPair)
+                    || raw.equals(fullBuilderFqcn)
+                    || fullBuilderFqcn.endsWith("." + raw);
+            // Reject legacy flat names like "CellBuilder" when nested "Cell.Builder" is expected
+            if (!nameMatches) {
+                return false;
+            }
+            if (!raw.equals(builderSimpleName) && !raw.endsWith("." + builderSimpleName)) {
                 return false;
             }
             if (typeParams.isEmpty()) {
@@ -328,9 +869,8 @@ final class ProcessorSupport {
             if (lt < 0 || !text.endsWith(">")) {
                 return false;
             }
-            String inner = text.substring(lt + 1, text.length() - 1).trim();
-            String[] parts = inner.split(",");
-            if (parts.length != typeParams.size()) {
+            List<String> parts = splitTopLevelTypeArgs(text.substring(lt + 1, text.length() - 1));
+            if (parts == null || parts.size() != typeParams.size()) {
                 return false;
             }
             if (methodScope != null && methodScope.getModifiers().contains(Modifier.STATIC)) {
@@ -339,14 +879,14 @@ final class ProcessorSupport {
                     return false;
                 }
                 for (int i = 0; i < mParams.size(); i++) {
-                    if (!parts[i].trim().equals(mParams.get(i).getSimpleName().toString())) {
+                    if (!parts.get(i).equals(mParams.get(i).getSimpleName().toString())) {
                         return false;
                     }
                 }
                 return true;
             }
             for (int i = 0; i < typeParams.size(); i++) {
-                if (!parts[i].trim().equals(typeParams.get(i).name())) {
+                if (!parts.get(i).equals(typeParams.get(i).name())) {
                     return false;
                 }
             }
@@ -355,7 +895,7 @@ final class ProcessorSupport {
         if (actualType.getKind() == TypeKind.DECLARED) {
             DeclaredType dt = (DeclaredType) actualType;
             if (dt.asElement() instanceof TypeElement te) {
-                if (!te.getQualifiedName().contentEquals(fqcn)) {
+                if (!te.getQualifiedName().contentEquals(fullBuilderFqcn)) {
                     return false;
                 }
                 List<? extends TypeMirror> args = dt.getTypeArguments();
@@ -377,7 +917,61 @@ final class ProcessorSupport {
         return false;
     }
 
-    boolean isDefaultClassCompatible(TypeElement clsEl, TypeMirror propType) {
+    static List<String> splitTopLevelTypeArgs(String inner) {
+        List<String> out = new ArrayList<>();
+        int depth = 0;
+        int start = 0;
+        for (int i = 0; i < inner.length(); i++) {
+            char c = inner.charAt(i);
+            if (c == '<') {
+                depth++;
+            } else if (c == '>') {
+                depth--;
+                if (depth < 0) {
+                    return null;
+                }
+            } else if (c == ',' && depth == 0) {
+                String seg = inner.substring(start, i).trim();
+                if (seg.isEmpty()) {
+                    return null;
+                }
+                out.add(seg);
+                start = i + 1;
+            }
+        }
+        if (depth != 0) {
+            return null;
+        }
+        String tail = inner.substring(start).trim();
+        if (tail.isEmpty()) {
+            return null;
+        }
+        out.add(tail);
+        return out;
+    }
+
+    boolean isDefaultClassCompatible(TypeElement clsEl, TypeMirror propType, String propTypeSource) {
+        if (containsErrorType(propType)) {
+            if (propTypeSource == null) {
+                return false;
+            }
+            int lt = propTypeSource.indexOf('<');
+            String rawTargetName = lt >= 0 ? propTypeSource.substring(0, lt).trim() : propTypeSource.trim();
+            TypeElement rawTarget = elements.getTypeElement(rawTargetName);
+            if (rawTarget == null) {
+                return false;
+            }
+            if (!clsEl.getTypeParameters().isEmpty()) {
+                if (lt < 0 || !propTypeSource.endsWith(">")) {
+                    return false;
+                }
+                List<String> args = splitTopLevelTypeArgs(propTypeSource.substring(lt + 1, propTypeSource.length() - 1));
+                if (args == null || clsEl.getTypeParameters().size() != args.size()) {
+                    return false;
+                }
+            }
+            return types.isAssignable(types.erasure(clsEl.asType()), types.erasure(rawTarget.asType()));
+        }
         if (clsEl.getTypeParameters().isEmpty()) {
             return types.isAssignable(clsEl.asType(), propType);
         }
@@ -425,14 +1019,16 @@ final class ProcessorSupport {
 
     boolean containsErrorType(TypeMirror type) {
         if (type == null) {
-            return false;
+            return true;
         }
         return switch (type.getKind()) {
             case ERROR -> true;
             case ARRAY -> containsErrorType(((ArrayType) type).getComponentType());
             case DECLARED -> {
                 DeclaredType dt = (DeclaredType) type;
-                if (containsErrorType(dt.getEnclosingType())) {
+                if (dt.getEnclosingType() != null
+                        && dt.getEnclosingType().getKind() != TypeKind.NONE
+                        && containsErrorType(dt.getEnclosingType())) {
                     yield true;
                 }
                 for (TypeMirror arg : dt.getTypeArguments()) {
@@ -444,7 +1040,8 @@ final class ProcessorSupport {
             }
             case WILDCARD -> {
                 WildcardType wt = (WildcardType) type;
-                yield containsErrorType(wt.getExtendsBound()) || containsErrorType(wt.getSuperBound());
+                yield (wt.getExtendsBound() != null && containsErrorType(wt.getExtendsBound()))
+                        || (wt.getSuperBound() != null && containsErrorType(wt.getSuperBound()));
             }
             default -> false;
         };
@@ -460,7 +1057,8 @@ final class ProcessorSupport {
             return true;
         }
         if (name.equals("equals") && params == 1) {
-            return types.isSameType(m.getParameters().get(0).asType(), objectType.asType());
+            TypeMirror p0 = m.getParameters().get(0).asType();
+            return p0 != null && types.isSameType(p0, objectType.asType());
         }
         return false;
     }
@@ -580,8 +1178,8 @@ final class ProcessorSupport {
 
     AnnotationMirror findAnnotation(Element element, String fqcn) {
         for (AnnotationMirror am : element.getAnnotationMirrors()) {
-            TypeElement annEl = (TypeElement) am.getAnnotationType().asElement();
-            if (annEl.getQualifiedName().contentEquals(fqcn)) {
+            if (am.getAnnotationType().asElement() instanceof TypeElement annEl
+                    && annEl.getQualifiedName().contentEquals(fqcn)) {
                 return am;
             }
         }
@@ -628,6 +1226,9 @@ final class ProcessorSupport {
     }
 
     static String formatType(TypeMirror type) {
+        if (type == null) {
+            return "<unresolved>";
+        }
         return switch (type.getKind()) {
             case BOOLEAN -> "boolean";
             case BYTE -> "byte";
@@ -748,13 +1349,17 @@ final class ProcessorSupport {
 
     static boolean isNullableProperty(ExecutableElement method, TypeMirror propType) {
         for (AnnotationMirror am : method.getAnnotationMirrors()) {
-            if ("Nullable".equals(am.getAnnotationType().asElement().getSimpleName().toString())) {
+            Element el = am.getAnnotationType().asElement();
+            if (el != null && "Nullable".equals(el.getSimpleName().toString())) {
                 return true;
             }
         }
-        for (AnnotationMirror am : propType.getAnnotationMirrors()) {
-            if ("Nullable".equals(am.getAnnotationType().asElement().getSimpleName().toString())) {
-                return true;
+        if (propType != null) {
+            for (AnnotationMirror am : propType.getAnnotationMirrors()) {
+                Element el = am.getAnnotationType().asElement();
+                if (el != null && "Nullable".equals(el.getSimpleName().toString())) {
+                    return true;
+                }
             }
         }
         return false;
@@ -764,23 +1369,26 @@ final class ProcessorSupport {
         return "is" + Character.toUpperCase(propName.charAt(0)) + propName.substring(1) + "Set";
     }
 
-    List<ExecutableElement> collectPostBuildMethods(TypeElement iface) {
-        List<ExecutableElement> out = new ArrayList<>();
-        collectPostBuildMethodsRecursive(iface, new LinkedHashSet<>(), out);
-        return out;
+    List<ExecutableElement> collectPostBuildMethods(
+            TypeElement iface,
+            Map<TypeElement, List<ExecutableElement>> roundPostBuildIndex) {
+        Set<ExecutableElement> out = new LinkedHashSet<>();
+        collectPostBuildMethodsRecursive(iface, new LinkedHashSet<>(), roundPostBuildIndex, out);
+        return new ArrayList<>(out);
     }
 
     private void collectPostBuildMethodsRecursive(
             TypeElement currentIface,
             Set<TypeElement> visited,
-            List<ExecutableElement> out) {
+            Map<TypeElement, List<ExecutableElement>> roundPostBuildIndex,
+            Set<ExecutableElement> out) {
         if (!visited.add(currentIface)) {
             return;
         }
         for (TypeMirror superIface : currentIface.getInterfaces()) {
             if (superIface.getKind() == TypeKind.DECLARED
                     && ((DeclaredType) superIface).asElement() instanceof TypeElement te) {
-                collectPostBuildMethodsRecursive(te, visited, out);
+                collectPostBuildMethodsRecursive(te, visited, roundPostBuildIndex, out);
             }
         }
         for (Element enclosed : currentIface.getEnclosedElements()) {
@@ -791,9 +1399,19 @@ final class ProcessorSupport {
                 }
             }
         }
+        if (roundPostBuildIndex != null) {
+            List<ExecutableElement> fromRound = roundPostBuildIndex.get(currentIface);
+            if (fromRound != null) {
+                out.addAll(fromRound);
+            }
+        }
     }
 
     void error(Element element, String message) {
         messager.printMessage(Diagnostic.Kind.ERROR, message, element);
+    }
+
+    void warn(Element element, String message) {
+        messager.printMessage(Diagnostic.Kind.WARNING, message, element);
     }
 }

@@ -60,6 +60,19 @@ public class ConfiguratorAndReflectiveEdgeTests {
         AnyConfigName done();
     }
 
+    // 1d. Doubly-nested @SimpleConfig resolved by Configurator to Sjc...$SjcNestedGroup$DeepFast
+    public static final class NestedGroup {
+        @SimpleConfig(builder = DeepFastBuilder.class)
+        public interface IDeepFast {
+            int depth();
+        }
+
+        public interface DeepFastBuilder {
+            DeepFastBuilder depth(int v);
+            IDeepFast done();
+        }
+    }
+
     // 2. Package-private @SimpleConfig paired with a simulated *Impl class to test Configurator non-public path
     @SimpleConfig(builder = PkgFastBuilder.class)
     interface PkgFastConfig {
@@ -69,6 +82,17 @@ public class ConfiguratorAndReflectiveEdgeTests {
     interface PkgFastBuilder {
         PkgFastBuilder count(int v);
         PkgFastConfig done();
+    }
+
+    // 2b. Public @SimpleConfig paired with a package-private builder interface (exercises return-type visibility check)
+    @SimpleConfig(builder = PkgOnlyBuilderForPublicCfg.class)
+    public interface IPublicCfgPkgBuilderRO {
+        int port();
+    }
+
+    interface PkgOnlyBuilderForPublicCfg {
+        PkgOnlyBuilderForPublicCfg port(int v);
+        IPublicCfgPkgBuilderRO done();
     }
 
     // 3. @SimpleConfig whose *Impl class does not exist (falls back cleanly to ReflectiveConfigurator)
@@ -204,6 +228,17 @@ public class ConfiguratorAndReflectiveEdgeTests {
                 .done();
         assertEquals("c1", explicit.code());
 
+        ITopFastRO topFast = Configurator.configBuilderFor(ITopFastRO.class, ITopFastRO.Builder.class)
+                .label("top")
+                .done();
+        assertEquals("top", topFast.label());
+
+        NestedGroup.IDeepFast deepFast = Configurator.configBuilderFor(
+                NestedGroup.IDeepFast.class, NestedGroup.DeepFastBuilder.class)
+                .depth(3)
+                .done();
+        assertEquals(3, deepFast.depth());
+
         try {
             Configurator.configBuilderFor(PublicFastConfig.class, UnrelatedBuilder.class);
             fail("Expected IllegalArgumentException for mismatched builder interface");
@@ -218,6 +253,12 @@ public class ConfiguratorAndReflectiveEdgeTests {
                 .count(42)
                 .done();
         assertEquals(42, cfg.count());
+
+        IPublicCfgPkgBuilderRO mixedVis = Configurator.configBuilderFor(
+                IPublicCfgPkgBuilderRO.class, PkgOnlyBuilderForPublicCfg.class)
+                .port(8080)
+                .done();
+        assertEquals(8080, mixedVis.port());
     }
 
     @Test

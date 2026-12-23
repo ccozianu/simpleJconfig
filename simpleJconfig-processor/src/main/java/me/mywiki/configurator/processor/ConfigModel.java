@@ -44,7 +44,6 @@ final class ConfigModel {
     final String packageName;
     final String configQualifiedName;
     final String configSimpleDisplayName;
-    final String flatBaseName;
     final String implSimpleName;
     final boolean conventionMode;
     final boolean isPublic;
@@ -64,7 +63,6 @@ final class ConfigModel {
             String packageName,
             String configQualifiedName,
             String configSimpleDisplayName,
-            String flatBaseName,
             String implSimpleName,
             boolean conventionMode,
             boolean isPublic,
@@ -82,7 +80,6 @@ final class ConfigModel {
         this.packageName = packageName;
         this.configQualifiedName = configQualifiedName;
         this.configSimpleDisplayName = configSimpleDisplayName;
-        this.flatBaseName = flatBaseName;
         this.implSimpleName = implSimpleName;
         this.conventionMode = conventionMode;
         this.isPublic = isPublic;

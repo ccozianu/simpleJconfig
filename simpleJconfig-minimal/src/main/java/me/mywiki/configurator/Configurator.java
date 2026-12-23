@@ -6,6 +6,7 @@ import java.lang.invoke.MethodType;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 
@@ -13,11 +14,14 @@ import java.util.Objects;
  * Unified entry point for obtaining configuration builders (JDK 8+ compatible).
  *
  * <p>For interfaces processed by {@code simpleJconfig-processor} ({@link SimpleConfig}), this resolves
- * and caches the generated zero-reflection {@code __newBuilder()} factory handle via {@link ClassValue}.
- * For unannotated legacy interfaces, it transparently falls back to {@link ReflectiveConfigurator}.
+ * and caches the generated zero-reflection {@code __newBuilder()} factory handle inside the owning
+ * {@code Sjc<TopLevel>} shadow namespace via {@link ClassValue}. For unannotated legacy interfaces
+ * (or when compiled without the annotation processor), it transparently falls back to
+ * {@link ReflectiveConfigurator}.
  */
 public final class Configurator {
 
+    private static final String SHADOW_PREFIX = "Sjc";
     private static final MethodHandle FALLBACK_MARKER = MethodHandles.constant(Object.class, null);
 
     private static final ClassValue<MethodHandle> GENERATED_BUILDERS = new ClassValue<MethodHandle>() {
@@ -27,24 +31,18 @@ public final class Configurator {
             if (ann == null) {
                 return FALLBACK_MARKER;
             }
-            List<String> candidates = candidateImplBinaryNames(readerClass, ann);
-            Class<?> implClass = null;
-            String implClassName = null;
-            for (String candidate : candidates) {
-                try {
-                    implClass = Class.forName(candidate, true, readerClass.getClassLoader());
-                    implClassName = candidate;
-                    break;
-                } catch (ClassNotFoundException ignored) {
-                    // Try next candidate
-                }
-            }
-            if (implClass == null) {
+            String implClassName = generatedImplBinaryName(readerClass, ann);
+            final Class<?> implClass;
+            try {
+                implClass = Class.forName(implClassName, true, readerClass.getClassLoader());
+            } catch (ClassNotFoundException ignored) {
                 return FALLBACK_MARKER;
             }
             try {
                 Method factoryMethod = implClass.getDeclaredMethod("__newBuilder");
-                if (Modifier.isPublic(implClass.getModifiers()) && Modifier.isPublic(factoryMethod.getModifiers())) {
+                if (isClassChainPublic(implClass)
+                        && isClassChainPublic(factoryMethod.getReturnType())
+                        && Modifier.isPublic(factoryMethod.getModifiers())) {
                     return MethodHandles.publicLookup().findStatic(
                             implClass,
                             "__newBuilder",
@@ -98,21 +96,52 @@ public final class Configurator {
         return ReflectiveConfigurator.configBuilderFor(readerClass, builderClass);
     }
 
-    static List<String> candidateImplBinaryNames(Class<?> readerClass, SimpleConfig ann) {
-        Package pkg = readerClass.getPackage();
-        String pkgName = pkg == null ? "" : pkg.getName();
-        List<String> names = new ArrayList<String>(2);
+    /**
+     * Computes the deterministic JVM binary name of the processor-generated implementation class
+     * inside its {@code Sjc<TopLevel>} shadow namespace:
+     * <ul>
+     *   <li>Top-level {@code pkg.ISolvingContextRO} -&gt; {@code pkg.SjcISolvingContextRO$SolvingContext}</li>
+     *   <li>Top-level {@code pkg.ServerConfig} -&gt; {@code pkg.SjcServerConfig$ServerConfigImpl}</li>
+     *   <li>Nested {@code pkg.Outer$ISolvingContextRO} -&gt; {@code pkg.SjcOuter$SolvingContext}</li>
+     *   <li>Deeply nested {@code pkg.Outer$Inner$ISolvedRO} -&gt; {@code pkg.SjcOuter$SjcInner$Solved}</li>
+     * </ul>
+     */
+    static String generatedImplBinaryName(Class<?> readerClass, SimpleConfig ann) {
+        List<Class<?>> enclosingChain = new ArrayList<Class<?>>(2);
+        Class<?> cur = readerClass.getEnclosingClass();
+        while (cur != null) {
+            enclosingChain.add(cur);
+            cur = cur.getEnclosingClass();
+        }
+        Collections.reverse(enclosingChain);
+
+        Class<?> topClass = enclosingChain.isEmpty() ? readerClass : enclosingChain.get(0);
+        String topName = topClass.getName();
+        int lastDot = topName.lastIndexOf('.');
+        String pkgName = lastDot < 0 ? "" : topName.substring(0, lastDot);
+
+        StringBuilder container = new StringBuilder();
+        if (enclosingChain.isEmpty()) {
+            container.append(SHADOW_PREFIX).append(readerClass.getSimpleName());
+        } else {
+            for (int i = 0; i < enclosingChain.size(); i++) {
+                if (i > 0) {
+                    container.append('$');
+                }
+                container.append(SHADOW_PREFIX).append(enclosingChain.get(i).getSimpleName());
+            }
+        }
+
         String customName = ann != null ? ann.name() : "";
+        final String implSimpleName;
         if (customName != null && !customName.isEmpty()) {
-            names.add(qualify(pkgName, customName));
-            return names;
+            implSimpleName = customName;
+        } else {
+            String derived = deriveConventionName(readerClass.getSimpleName());
+            implSimpleName = derived != null ? derived : readerClass.getSimpleName() + "Impl";
         }
-        String derived = deriveConventionName(readerClass.getSimpleName());
-        if (derived != null) {
-            names.add(qualify(pkgName, derived));
-        }
-        names.add(generatedImplBinaryName(readerClass));
-        return names;
+
+        return qualify(pkgName, container.append('$').append(implSimpleName).toString());
     }
 
     static String deriveConventionName(String simpleName) {
@@ -128,30 +157,18 @@ public final class Configurator {
         return simpleName.substring(1);
     }
 
-    /**
-     * Computes the legacy flat binary name of the processor-generated implementation class.
-     * For top-level {@code pkg.Foo}, returns {@code pkg.FooImpl}.
-     * For nested {@code pkg.Outer$Inner}, returns {@code pkg.Outer_InnerImpl}.
-     */
-    static String generatedImplBinaryName(Class<?> readerClass) {
-        Package pkg = readerClass.getPackage();
-        String pkgName = pkg == null ? "" : pkg.getName();
-        StringBuilder flatName = new StringBuilder();
-        appendEnclosingNames(readerClass, flatName);
-        flatName.append("Impl");
-        return qualify(pkgName, flatName.toString());
+    private static boolean isClassChainPublic(Class<?> cls) {
+        Class<?> cur = cls;
+        while (cur != null) {
+            if (!Modifier.isPublic(cur.getModifiers())) {
+                return false;
+            }
+            cur = cur.getEnclosingClass();
+        }
+        return true;
     }
 
     private static String qualify(String pkgName, String simpleName) {
         return pkgName.isEmpty() ? simpleName : pkgName + "." + simpleName;
-    }
-
-    private static void appendEnclosingNames(Class<?> cls, StringBuilder sb) {
-        Class<?> enclosing = cls.getEnclosingClass();
-        if (enclosing != null) {
-            appendEnclosingNames(enclosing, sb);
-            sb.append('_');
-        }
-        sb.append(cls.getSimpleName());
     }
 }

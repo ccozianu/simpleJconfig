@@ -1,5 +1,7 @@
 package me.mywiki.configurator.examples;
 
+import static me.mywiki.configurator.examples.SjcGeneratedRecordTests.*;
+import static me.mywiki.configurator.examples.SjcGeneratedRecordTests.SjcCellState.*;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -30,7 +32,8 @@ import me.mywiki.configurator.ReflectiveConfigurator.TransformBy;
 import me.mywiki.configurator.SimpleRecord;
 
 /**
- * End-to-end Maven APT integration tests for {@link SimpleRecord}, {@link PostBuild}, and {@link Nullable}.
+ * End-to-end Maven APT integration tests for {@link SimpleRecord}, {@link PostBuild}, and {@link Nullable}
+ * inside {@code SjcGeneratedRecordTests}.
  */
 class GeneratedRecordTests {
 
@@ -43,10 +46,6 @@ class GeneratedRecordTests {
         }
     }
 
-    /**
-     * Record with required (non-defaulted) fields {@code row}, {@code col}, {@code coords}
-     * (populated by {@code @PostBuild} on the builder), plus an explicit {@code @Nullable} field.
-     */
     @SimpleRecord
     public interface ICellRO {
         int row();
@@ -58,7 +57,6 @@ class GeneratedRecordTests {
         @DefaultsToClass(val = HashMap.class) Map<String, Integer> scores();
         int[] coords();
 
-        // Order-independent default method referencing another default property
         default int priority() { return weight() * 10 + solvedDepsCount(); }
         default int solvedDepsCount() { return 0; }
 
@@ -69,11 +67,11 @@ class GeneratedRecordTests {
         @Derived
         default String key() { return row() + ":" + col(); }
 
-        CellBuilder cloneBuilder();
+        Cell.Builder cloneBuilder();
         ICellRO freeze();
 
         @PostBuild
-        static void init(CellBuilder b) {
+        static void init(Cell.Builder b) {
             if ((!b.isCoordsSet() || b.coords() == null) && b.isRowSet() && b.isColSet()) {
                 b.coords(new int[] { b.row(), b.col() });
             }
@@ -87,10 +85,6 @@ class GeneratedRecordTests {
         }
     }
 
-    /**
-     * Record where every non-@Nullable field has a default or is populated by @PostBuild,
-     * so the no-arg default constructor {@code new Counter()} produces a completely valid record.
-     */
     @SimpleRecord
     public interface ICounterRO {
         @DefaultsToInteger(val = 0) int count();
@@ -99,7 +93,7 @@ class GeneratedRecordTests {
         @Nullable String note();
 
         @PostBuild
-        static void init(CounterBuilder b) {
+        static void init(Counter.Builder b) {
             if (!b.isTagSet()) {
                 b.tag("cnt-" + b.count());
             }
@@ -113,7 +107,7 @@ class GeneratedRecordTests {
         IBoxRO<T> freeze();
 
         @PostBuild
-        static <T> void init(BoxBuilder<T> b) {
+        static <T> void init(Box.Builder<T> b) {
             if (b.isValueSet() && b.value() != null && b.version() < 1) {
                 b.version(1);
             }
@@ -153,19 +147,16 @@ class GeneratedRecordTests {
         assertEquals("3:7", cell.key());
         assertArrayEquals(new int[] { 3, 7 }, cell.coords());
 
-        // Direct field mutation: cell.solvedDepsCount++
         cell.solvedDepsCount++;
         cell.solvedDepsCount++;
         assertEquals(2, cell.solvedDepsCount);
         assertEquals(2, cell.solvedDepsCount());
 
-        // Void JavaBean setters (including @TransformBy and non-null guard)
         cell.setLabel("updated");
         cell.setCode("  xy9 ");
         assertEquals("updated", cell.label);
         assertEquals("XY9", cell.code);
 
-        // Non-@Nullable setter rejects null; @Nullable setter accepts null
         assertThrows(NullPointerException.class, () -> cell.setLabel(null));
         cell.setCode(null);
         assertNull(cell.code);
@@ -173,23 +164,19 @@ class GeneratedRecordTests {
 
     @Test
     void missingRequiredOrNullFieldsFailBeforeConstructingRecord() {
-        // Unassigned required fields (row, col, coords) throw MissingPropertyException
         MissingPropertyException ex1 = assertThrows(MissingPropertyException.class, () ->
                 Cell.builder().row(3).done());
         assertTrue(ex1.getMessage().contains("col"));
         assertTrue(ex1.getMessage().contains("coords"));
 
-        // Default no-arg constructor also refuses to construct an incomplete Cell
         MissingPropertyException ex2 = assertThrows(MissingPropertyException.class, Cell::new);
         assertTrue(ex2.getMessage().contains("row"));
         assertTrue(ex2.getMessage().contains("col"));
 
-        // Explicitly setting null on a non-@Nullable reference field throws MissingPropertyException
         MissingPropertyException ex3 = assertThrows(MissingPropertyException.class, () ->
                 Cell.builder().row(1).col(2).label(null).done());
         assertTrue(ex3.getMessage().contains("label (null)"));
 
-        // Omitting @Nullable field succeeds with null
         Cell ok = Cell.builder().row(1).col(2).done();
         assertNull(ok.code());
     }
@@ -210,7 +197,7 @@ class GeneratedRecordTests {
 
     @Test
     void reusingBuilderProducesIsolatedInstancesAndFreshDefaults() {
-        CellBuilder b = Cell.builder().row(1).col(2);
+        Cell.Builder b = Cell.builder().row(1).col(2);
         Cell c1 = b.done();
         Cell c2 = b.col(9).done();
 
@@ -238,7 +225,7 @@ class GeneratedRecordTests {
 
         Cell modified = orig.cloneBuilder()
                 .col(9)
-                .coords(null) // let @PostBuild recompute coords from new row/col on the builder
+                .coords(null)
                 .done();
 
         assertEquals(2, modified.row);
@@ -246,7 +233,6 @@ class GeneratedRecordTests {
         assertEquals(5, modified.weight);
         assertEquals(3, modified.solvedDepsCount);
         assertArrayEquals(new int[] { 2, 9 }, modified.coords);
-        // Original untouched
         assertEquals(4, orig.col);
         assertArrayEquals(new int[] { 2, 4 }, orig.coords);
     }
@@ -272,7 +258,6 @@ class GeneratedRecordTests {
         set.add(frozen1);
         assertTrue(set.contains(frozen2));
 
-        // Freezing an already frozen instance is idempotent
         assertSame(frozen1, frozen1.freeze());
         assertSame(frozen1, Cell.freezeOf(frozen1));
     }
@@ -286,7 +271,6 @@ class GeneratedRecordTests {
 
         ICellRO frozen = cell.freeze();
 
-        // Mutate original record in place
         cell.row = 99;
         cell.solvedDepsCount++;
         cell.deps.add("D2");
@@ -294,7 +278,6 @@ class GeneratedRecordTests {
         cell.scores.put("S2", 99);
         cell.coords[0] = 999;
 
-        // Frozen snapshot is completely unaffected
         assertEquals(5, frozen.row());
         assertEquals(0, frozen.solvedDepsCount());
         assertEquals(List.of("D1"), frozen.deps());
@@ -303,12 +286,10 @@ class GeneratedRecordTests {
         assertArrayEquals(new int[] { 5, 6 }, frozen.coords());
         assertNotEquals(cell, frozen);
 
-        // Frozen collections reject mutation
         assertThrows(UnsupportedOperationException.class, () -> frozen.deps().add("boom"));
         assertThrows(UnsupportedOperationException.class, () -> frozen.tags().add("boom"));
         assertThrows(UnsupportedOperationException.class, () -> frozen.scores().put("boom", 1));
 
-        // Can clone a frozen snapshot back into a mutable record
         Cell thawed = frozen.cloneBuilder().row(10).done();
         assertEquals(10, thawed.row);
         assertEquals(6, thawed.col);
@@ -331,10 +312,9 @@ class GeneratedRecordTests {
     void genericSimpleRecordWorks() {
         Box<String> box = Box.<String>builder().value("hello").version(0).done();
         assertEquals("hello", box.value);
-        assertEquals(1, box.version); // adjusted by @PostBuild on BoxBuilder
+        assertEquals(1, box.version);
         assertThrows(IllegalStateException.class, box::hashCode);
 
-        // Missing non-@Nullable generic value throws MissingPropertyException
         assertThrows(MissingPropertyException.class, () -> Box.<String>builder().done());
 
         IBoxRO<String> frozen = box.freeze();

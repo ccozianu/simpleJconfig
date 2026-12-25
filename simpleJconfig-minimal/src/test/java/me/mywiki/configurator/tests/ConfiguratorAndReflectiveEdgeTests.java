@@ -16,6 +16,7 @@ import org.junit.Test;
 import me.mywiki.configurator.Configurator;
 import me.mywiki.configurator.ReflectiveConfigurator;
 import me.mywiki.configurator.ToStringSupport;
+import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToBoolean;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToClass;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToInteger;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToString;
@@ -327,6 +328,49 @@ public class ConfiguratorAndReflectiveEdgeTests {
         assertThrowsRuntime(() -> ReflectiveConfigurator.configBuilderFor(RichReflectiveConfig.class, BadBuilderSetterArity.class));
         assertThrowsRuntime(() -> ReflectiveConfigurator.configBuilderFor(RichReflectiveConfig.class, BadBuilderSetterReturn.class));
         assertThrowsRuntime(() -> ReflectiveConfigurator.configBuilderFor(BadDefaultClassConfig.class, BadDefaultClassBuilder.class).done());
+    }
+
+    public interface BooleanDefaultConfig {
+        @DefaultsToBoolean(val = true)
+        boolean enabled();
+
+        @DefaultsToBoolean(val = false)
+        Boolean verbose();
+    }
+
+    public interface BooleanDefaultBuilder {
+        BooleanDefaultBuilder enabled(boolean v);
+        BooleanDefaultBuilder verbose(Boolean v);
+        BooleanDefaultConfig done();
+    }
+
+    public interface BadDefaultBooleanConfig {
+        @DefaultsToBoolean(val = true)
+        String flag();
+    }
+
+    public interface BadDefaultBooleanBuilder {
+        BadDefaultBooleanBuilder flag(String v);
+        BadDefaultBooleanConfig done();
+    }
+
+    @Test
+    public void testReflectiveDefaultsToBoolean() {
+        BooleanDefaultConfig def = ReflectiveConfigurator.configBuilderFor(
+                BooleanDefaultConfig.class, BooleanDefaultBuilder.class).done();
+        assertTrue(def.enabled());
+        assertEquals(Boolean.FALSE, def.verbose());
+
+        BooleanDefaultConfig overridden = ReflectiveConfigurator.configBuilderFor(
+                BooleanDefaultConfig.class, BooleanDefaultBuilder.class)
+                .enabled(false)
+                .verbose(Boolean.TRUE)
+                .done();
+        assertFalse(overridden.enabled());
+        assertEquals(Boolean.TRUE, overridden.verbose());
+
+        assertThrowsRuntime(() -> ReflectiveConfigurator.configBuilderFor(
+                BadDefaultBooleanConfig.class, BadDefaultBooleanBuilder.class));
     }
 
     @Test

@@ -50,6 +50,15 @@ public class ReflectiveConfigurator {
     }
 
     /**
+     * Declare default value for boolean property that it annotates.
+     */
+    @Retention(RetentionPolicy.RUNTIME)
+    @Target({ElementType.METHOD})
+    public static @interface DefaultsToBoolean {
+        boolean val();
+    }
+
+    /**
      * When the configuration value is an object whose default can be constructed via a no-arg constructor,
      * provides the default value in case the property is not set in the builder.
      */
@@ -206,8 +215,12 @@ public class ReflectiveConfigurator {
                 }
                 DefaultsToString defStr = m.getDeclaredAnnotation(DefaultsToString.class);
                 DefaultsToInteger defInt = m.getDeclaredAnnotation(DefaultsToInteger.class);
+                DefaultsToBoolean defBool = m.getDeclaredAnnotation(DefaultsToBoolean.class);
                 DefaultsToClass defCls = m.getDeclaredAnnotation(DefaultsToClass.class);
-                int defCount = (defStr != null ? 1 : 0) + (defInt != null ? 1 : 0) + (defCls != null ? 1 : 0);
+                int defCount = (defStr != null ? 1 : 0)
+                        + (defInt != null ? 1 : 0)
+                        + (defBool != null ? 1 : 0)
+                        + (defCls != null ? 1 : 0);
                 check(defCount <= 1, "Property '%s': at most one @DefaultsTo* annotation allowed", mName);
                 if (defStr != null) {
                     check(getterType.equals(String.class),
@@ -220,6 +233,12 @@ public class ReflectiveConfigurator {
                             "Property '%s': @DefaultsToInteger requires int/Integer getter, got %s",
                             mName, getterType.getName());
                     int val = defInt.val();
+                    defaults.put(mName, () -> val);
+                } else if (defBool != null) {
+                    check(getterType.equals(boolean.class) || getterType.equals(Boolean.class),
+                            "Property '%s': @DefaultsToBoolean requires boolean/Boolean getter, got %s",
+                            mName, getterType.getName());
+                    boolean val = defBool.val();
                     defaults.put(mName, () -> val);
                 } else if (defCls != null) {
                     Class<?> defValueClass = defCls.val();

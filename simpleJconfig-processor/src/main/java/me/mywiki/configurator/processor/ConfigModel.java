@@ -14,6 +14,7 @@ final class ConfigModel {
         NONE,
         STRING,
         INTEGER,
+        BOOLEAN,
         CLASS,
         DEFAULT_METHOD
     }

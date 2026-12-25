@@ -34,6 +34,7 @@ import javax.tools.Diagnostic;
 import me.mywiki.configurator.Derived;
 import me.mywiki.configurator.ExcludeFromEquals;
 import me.mywiki.configurator.ExcludeFromToString;
+import me.mywiki.configurator.InstanceMethod;
 import me.mywiki.configurator.PostBuild;
 import me.mywiki.configurator.ReflectiveConfigurator;
 
@@ -46,6 +47,7 @@ final class ProcessorSupport {
 
     static final String SHADOW_PREFIX = "Sjc";
     static final String DERIVED_FQCN = Derived.class.getCanonicalName();
+    static final String INSTANCE_METHOD_FQCN = InstanceMethod.class.getCanonicalName();
     static final String POST_BUILD_FQCN = PostBuild.class.getCanonicalName();
     static final String EXCLUDE_FROM_TO_STRING_FQCN = ExcludeFromToString.class.getCanonicalName();
     static final String EXCLUDE_FROM_EQUALS_FQCN = ExcludeFromEquals.class.getCanonicalName();
@@ -53,6 +55,35 @@ final class ProcessorSupport {
     static final String DEFAULTS_TO_INTEGER_FQCN = ReflectiveConfigurator.DefaultsToInteger.class.getCanonicalName();
     static final String DEFAULTS_TO_CLASS_FQCN = ReflectiveConfigurator.DefaultsToClass.class.getCanonicalName();
     static final String TRANSFORM_BY_FQCN = ReflectiveConfigurator.TransformBy.class.getCanonicalName();
+
+    enum ObjectOverrideKind {
+        NONE,
+        TO_STRING,
+        EQUALS,
+        HASH_CODE
+    }
+
+    record InstanceMethodParam(String typeSource, String name) {
+    }
+
+    record InstanceMethodModel(
+            String declaringInterfaceQualifiedName,
+            String methodName,
+            String returnTypeSource,
+            boolean returnsVoid,
+            List<ConfigModel.TypeParam> extraTypeParams,
+            List<String> callTypeArgNames,
+            List<InstanceMethodParam> params,
+            boolean varArgs,
+            List<String> thrownTypes,
+            ObjectOverrideKind objectOverrideKind) {
+    }
+
+    record ValidatedInstanceMethod(
+            ExecutableElement element,
+            InstanceMethodModel model,
+            String erasedForwardedSig) {
+    }
 
     record ShadowContainer(String simpleName, boolean isPublic) {
     }
@@ -310,7 +341,11 @@ final class ProcessorSupport {
 
         private static String stripLeadingTypeAnnotations(String s) {
             String cur = s.trim();
-            while (cur.startsWith("@")) {
+            while (cur.startsWith("@") || cur.startsWith(".")) {
+                if (cur.startsWith(".")) {
+                    cur = cur.substring(1).trim();
+                    continue;
+                }
                 int i = 1;
                 int parens = 0;
                 while (i < cur.length()) {
@@ -1376,15 +1411,29 @@ final class ProcessorSupport {
     List<ExecutableElement> collectPostBuildMethods(
             TypeElement iface,
             Map<TypeElement, List<ExecutableElement>> roundPostBuildIndex) {
+        return collectAnnotatedMethods(iface, POST_BUILD_FQCN, roundPostBuildIndex);
+    }
+
+    List<ExecutableElement> collectInstanceMethods(
+            TypeElement iface,
+            Map<TypeElement, List<ExecutableElement>> roundInstanceMethodIndex) {
+        return collectAnnotatedMethods(iface, INSTANCE_METHOD_FQCN, roundInstanceMethodIndex);
+    }
+
+    private List<ExecutableElement> collectAnnotatedMethods(
+            TypeElement iface,
+            String annFqcn,
+            Map<TypeElement, List<ExecutableElement>> roundIndex) {
         Set<ExecutableElement> out = new LinkedHashSet<>();
-        collectPostBuildMethodsRecursive(iface, new LinkedHashSet<>(), roundPostBuildIndex, out);
+        collectAnnotatedMethodsRecursive(iface, annFqcn, new LinkedHashSet<>(), roundIndex, out);
         return new ArrayList<>(out);
     }
 
-    private void collectPostBuildMethodsRecursive(
+    private void collectAnnotatedMethodsRecursive(
             TypeElement currentIface,
+            String annFqcn,
             Set<TypeElement> visited,
-            Map<TypeElement, List<ExecutableElement>> roundPostBuildIndex,
+            Map<TypeElement, List<ExecutableElement>> roundIndex,
             Set<ExecutableElement> out) {
         if (!visited.add(currentIface)) {
             return;
@@ -1392,23 +1441,521 @@ final class ProcessorSupport {
         for (TypeMirror superIface : currentIface.getInterfaces()) {
             if (superIface.getKind() == TypeKind.DECLARED
                     && ((DeclaredType) superIface).asElement() instanceof TypeElement te) {
-                collectPostBuildMethodsRecursive(te, visited, roundPostBuildIndex, out);
+                collectAnnotatedMethodsRecursive(te, annFqcn, visited, roundIndex, out);
             }
         }
         for (Element enclosed : currentIface.getEnclosedElements()) {
             if (enclosed.getKind() == ElementKind.METHOD) {
                 ExecutableElement method = (ExecutableElement) enclosed;
-                if (findAnnotation(method, POST_BUILD_FQCN) != null) {
+                if (findAnnotation(method, annFqcn) != null) {
                     out.add(method);
                 }
             }
         }
-        if (roundPostBuildIndex != null) {
-            List<ExecutableElement> fromRound = roundPostBuildIndex.get(currentIface);
+        if (roundIndex != null) {
+            List<ExecutableElement> fromRound = roundIndex.get(currentIface);
             if (fromRound != null) {
                 out.addAll(fromRound);
             }
         }
+    }
+
+    /**
+     * Checks whether {@code actualType} matches the generated class {@code <FullContainer>.<Class>}
+     * either as an unresolved Round 1 {@link TypeKind#ERROR} suffix (e.g. {@code Cell}, {@code SjcFoo.Cell})
+     * or as a resolved Round 2 {@link TypeKind#DECLARED} type, binding leading method type parameters.
+     */
+    boolean matchesGeneratedClassType(
+            TypeMirror actualType,
+            String fullClassFqcn,
+            String generatedSimpleName,
+            ExecutableElement methodScope,
+            List<ConfigModel.TypeParam> typeParams) {
+        if (actualType == null) {
+            return false;
+        }
+        List<? extends TypeParameterElement> mParams = methodScope.getTypeParameters();
+        if (actualType.getKind() == TypeKind.ERROR) {
+            String text = IntraUnitSymbols.stripLeadingTypeAnnotations(actualType.toString().trim());
+            int lt = text.indexOf('<');
+            String raw = lt >= 0 ? text.substring(0, lt).trim() : text;
+            boolean nameMatches = raw.equals(generatedSimpleName)
+                    || raw.equals(fullClassFqcn)
+                    || (fullClassFqcn.endsWith("." + raw) && raw.endsWith("." + generatedSimpleName));
+            if (!nameMatches) {
+                return false;
+            }
+            if (typeParams.isEmpty()) {
+                return lt < 0;
+            }
+            if (lt < 0 || !text.endsWith(">")) {
+                return false;
+            }
+            List<String> parts = splitTopLevelTypeArgs(text.substring(lt + 1, text.length() - 1));
+            if (parts == null || parts.size() != typeParams.size() || mParams.size() < typeParams.size()) {
+                return false;
+            }
+            for (int i = 0; i < typeParams.size(); i++) {
+                String expectedName = typeParams.get(i).name();
+                if (!parts.get(i).equals(expectedName)
+                        || !mParams.get(i).getSimpleName().contentEquals(expectedName)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (actualType.getKind() == TypeKind.DECLARED) {
+            DeclaredType dt = (DeclaredType) actualType;
+            if (dt.asElement() instanceof TypeElement te) {
+                if (!te.getQualifiedName().contentEquals(fullClassFqcn)) {
+                    return false;
+                }
+                List<? extends TypeMirror> args = dt.getTypeArguments();
+                if (args.size() != typeParams.size() || mParams.size() < typeParams.size()) {
+                    return false;
+                }
+                for (int i = 0; i < typeParams.size(); i++) {
+                    if (!types.isSameType(args.get(i), mParams.get(i).asType())) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Validates all {@code @InstanceMethod} methods declared on {@code ownerElement} (or superinterfaces)
+     * and converts them into forwarding {@link ValidatedInstanceMethod} descriptors.
+     */
+    ModelExtractor.Status validateInstanceMethods(
+            TypeElement ownerElement,
+            List<ExecutableElement> candidates,
+            Set<ExecutableElement> seenElements,
+            List<ValidatedInstanceMethod> outMethods,
+            String expectedClassDisplay,
+            String fullClassFqcn,
+            String generatedSimpleName,
+            List<ConfigModel.TypeParam> typeParams,
+            IntraUnitSymbols intraSymbols,
+            boolean isEcj,
+            boolean finalRound) {
+        boolean hasErrors = false;
+        Set<String> seenSigs = new LinkedHashSet<>();
+        Set<String> ownerTypeParamNames = typeParamNameSet(typeParams);
+
+        for (ExecutableElement method : candidates) {
+            seenElements.add(method);
+            Set<Modifier> mods = method.getModifiers();
+            String mName = method.getSimpleName().toString();
+
+            if (mods.contains(Modifier.PRIVATE)) {
+                error(method, "@InstanceMethod '" + mName + "' must not be private");
+                hasErrors = true;
+                continue;
+            }
+            if (!mods.contains(Modifier.STATIC)) {
+                error(method, "@InstanceMethod '" + mName + "' must be static");
+                hasErrors = true;
+                continue;
+            }
+
+            String conflictAnn = findConflictingInstanceMethodAnnotation(method);
+            if (conflictAnn != null) {
+                error(method, "@InstanceMethod '" + mName + "' cannot be combined with " + conflictAnn);
+                hasErrors = true;
+                continue;
+            }
+
+            List<? extends TypeParameterElement> mTypeParams = method.getTypeParameters();
+            if (mTypeParams.size() < typeParams.size()) {
+                error(method, "@InstanceMethod '" + mName + "' must declare leading type parameters matching "
+                        + expectedClassDisplay);
+                hasErrors = true;
+                continue;
+            }
+            boolean leadingParamsMatch = true;
+            for (int i = 0; i < typeParams.size(); i++) {
+                String expectedName = typeParams.get(i).name();
+                if (!mTypeParams.get(i).getSimpleName().contentEquals(expectedName)) {
+                    error(method, "@InstanceMethod '" + mName + "' leading type parameter #" + (i + 1)
+                            + " must be '" + expectedName + "' to match " + expectedClassDisplay
+                            + ", got '" + mTypeParams.get(i).getSimpleName() + "'");
+                    leadingParamsMatch = false;
+                }
+            }
+            if (!leadingParamsMatch) {
+                hasErrors = true;
+                continue;
+            }
+
+            List<String> callTypeArgNames = new ArrayList<>(mTypeParams.size());
+            Set<String> typeParamScope = new LinkedHashSet<>(ownerTypeParamNames);
+            for (TypeParameterElement tp : mTypeParams) {
+                String name = tp.getSimpleName().toString();
+                callTypeArgNames.add(name);
+                typeParamScope.add(name);
+            }
+
+            List<ConfigModel.TypeParam> extraTypeParams = new ArrayList<>();
+            boolean extraTpError = false;
+            for (int i = typeParams.size(); i < mTypeParams.size(); i++) {
+                TypeParameterElement tp = mTypeParams.get(i);
+                String name = tp.getSimpleName().toString();
+                StringBuilder decl = new StringBuilder(name);
+                List<String> nonObjectBounds = new ArrayList<>();
+                for (TypeMirror b : tp.getBounds()) {
+                    if (containsErrorType(b)) {
+                        String resolved = intraSymbols != null
+                                ? intraSymbols.resolveErrorTypeSource(b, typeParamScope)
+                                : null;
+                        if (resolved == null) {
+                            if (!finalRound) {
+                                return ModelExtractor.Status.DEFERRED;
+                            }
+                            error(method, "@InstanceMethod '" + mName + "' has unresolved type parameter bound: "
+                                    + formatType(b));
+                            extraTpError = true;
+                            break;
+                        }
+                        nonObjectBounds.add(resolved);
+                    } else if (!types.isSameType(b, objectType.asType())) {
+                        nonObjectBounds.add(formatType(b));
+                    }
+                }
+                if (extraTpError) {
+                    break;
+                }
+                if (!nonObjectBounds.isEmpty()) {
+                    decl.append(" extends ");
+                    for (int j = 0; j < nonObjectBounds.size(); j++) {
+                        if (j > 0) {
+                            decl.append(" & ");
+                        }
+                        decl.append(nonObjectBounds.get(j));
+                    }
+                }
+                extraTypeParams.add(new ConfigModel.TypeParam(name, decl.toString()));
+            }
+            if (extraTpError) {
+                hasErrors = true;
+                continue;
+            }
+
+            List<? extends VariableElement> params = method.getParameters();
+            if (params.isEmpty()) {
+                if (isEcj && !typeParams.isEmpty() && mTypeParams.size() >= typeParams.size()) {
+                    error(method, "@InstanceMethod '" + mName + "' has no visible parameters in Round 1 "
+                            + "(Eclipse ECJ drops parameter lists containing unresolved qualified parameterized types; "
+                            + "use 'import static' on the Sjc<TopLevel> class and write unqualified '"
+                            + expectedClassDisplay + "')");
+                } else {
+                    error(method, "@InstanceMethod '" + mName
+                            + "' must take at least 1 parameter (first parameter must be "
+                            + expectedClassDisplay + ")");
+                }
+                hasErrors = true;
+                continue;
+            }
+            boolean isVarArgs = method.isVarArgs();
+            if (isVarArgs && params.size() == 1) {
+                error(method, "@InstanceMethod '" + mName + "' first parameter (self) must be "
+                        + expectedClassDisplay + ", not varargs");
+                hasErrors = true;
+                continue;
+            }
+            TypeMirror selfType = params.get(0).asType();
+            if (!matchesGeneratedClassType(selfType, fullClassFqcn, generatedSimpleName, method, typeParams)) {
+                error(method, "@InstanceMethod '" + mName + "' first parameter must be "
+                        + expectedClassDisplay + ", got " + formatType(selfType));
+                hasErrors = true;
+                continue;
+            }
+
+            TypeMirror retType = method.getReturnType();
+            boolean returnsVoid = retType != null && retType.getKind() == TypeKind.VOID;
+            String returnTypeSource;
+            if (returnsVoid) {
+                returnTypeSource = "void";
+            } else {
+                returnTypeSource = resolveTypeSource(retType, typeParamScope, intraSymbols);
+                if (returnTypeSource == null) {
+                    if (!finalRound) {
+                        return ModelExtractor.Status.DEFERRED;
+                    }
+                    error(method, "@InstanceMethod '" + mName + "' has unresolved return type: " + formatType(retType));
+                    hasErrors = true;
+                    continue;
+                }
+            }
+
+            List<InstanceMethodParam> forwardedParams = new ArrayList<>(params.size() - 1);
+            StringBuilder sigBuilder = new StringBuilder(mName).append('(');
+            boolean paramError = false;
+            for (int i = 1; i < params.size(); i++) {
+                VariableElement ve = params.get(i);
+                TypeMirror pt = ve.asType();
+                boolean varArgHere = isVarArgs && i == params.size() - 1;
+                String paramSource;
+                String erasedSource;
+                if (varArgHere && pt.getKind() == TypeKind.ARRAY) {
+                    TypeMirror comp = ((ArrayType) pt).getComponentType();
+                    String compSource = resolveTypeSource(comp, typeParamScope, intraSymbols);
+                    if (compSource == null) {
+                        if (!finalRound) {
+                            return ModelExtractor.Status.DEFERRED;
+                        }
+                        error(method, "@InstanceMethod '" + mName + "' has unresolved parameter type: " + formatType(pt));
+                        paramError = true;
+                        break;
+                    }
+                    paramSource = compSource + "...";
+                    erasedSource = containsErrorType(comp)
+                            ? eraseSourceType(compSource) + "[]"
+                            : types.erasure(pt).toString();
+                } else {
+                    String resolved = resolveTypeSource(pt, typeParamScope, intraSymbols);
+                    if (resolved == null) {
+                        if (!finalRound) {
+                            return ModelExtractor.Status.DEFERRED;
+                        }
+                        error(method, "@InstanceMethod '" + mName + "' has unresolved parameter type: " + formatType(pt));
+                        paramError = true;
+                        break;
+                    }
+                    if (varArgHere && resolved.endsWith("[]")) {
+                        paramSource = resolved.substring(0, resolved.length() - 2) + "...";
+                    } else {
+                        paramSource = resolved;
+                    }
+                    erasedSource = containsErrorType(pt)
+                            ? eraseSourceType(resolved)
+                            : types.erasure(pt).toString();
+                }
+                if (i > 1) {
+                    sigBuilder.append(',');
+                }
+                sigBuilder.append(erasedSource);
+                forwardedParams.add(new InstanceMethodParam(paramSource, ve.getSimpleName().toString()));
+            }
+            if (paramError) {
+                hasErrors = true;
+                continue;
+            }
+            sigBuilder.append(')');
+            String erasedForwardedSig = sigBuilder.toString();
+
+            List<String> thrownTypes = new ArrayList<>();
+            boolean thrownError = false;
+            for (TypeMirror tt : method.getThrownTypes()) {
+                String resolved = resolveTypeSource(tt, typeParamScope, intraSymbols);
+                if (resolved == null) {
+                    if (!finalRound) {
+                        return ModelExtractor.Status.DEFERRED;
+                    }
+                    error(method, "@InstanceMethod '" + mName + "' has unresolved throws type: " + formatType(tt));
+                    thrownError = true;
+                    break;
+                }
+                thrownTypes.add(resolved);
+            }
+            if (thrownError) {
+                hasErrors = true;
+                continue;
+            }
+
+            ObjectOverrideKind overrideKind = ObjectOverrideKind.NONE;
+            if (mName.equals("toString") && forwardedParams.isEmpty() && !isVarArgs) {
+                if (!"java.lang.String".equals(returnTypeSource)) {
+                    error(method, "@InstanceMethod 'toString' must return java.lang.String to override Object.toString()");
+                    hasErrors = true;
+                    continue;
+                }
+                overrideKind = ObjectOverrideKind.TO_STRING;
+            } else if (mName.equals("hashCode") && forwardedParams.isEmpty() && !isVarArgs) {
+                if (!"int".equals(returnTypeSource)) {
+                    error(method, "@InstanceMethod 'hashCode' must return int to override Object.hashCode()");
+                    hasErrors = true;
+                    continue;
+                }
+                overrideKind = ObjectOverrideKind.HASH_CODE;
+            } else if (mName.equals("equals")
+                    && forwardedParams.size() == 1
+                    && !isVarArgs
+                    && "java.lang.Object".equals(forwardedParams.get(0).typeSource())) {
+                if (!"boolean".equals(returnTypeSource)) {
+                    error(method, "@InstanceMethod 'equals' must return boolean to override Object.equals(Object)");
+                    hasErrors = true;
+                    continue;
+                }
+                overrideKind = ObjectOverrideKind.EQUALS;
+            }
+
+            if (!seenSigs.add(erasedForwardedSig)) {
+                error(method, "Duplicate @InstanceMethod signature '" + erasedForwardedSig + "' on "
+                        + ownerElement.getSimpleName());
+                hasErrors = true;
+                continue;
+            }
+
+            TypeElement declaringIface = (TypeElement) method.getEnclosingElement();
+            outMethods.add(new ValidatedInstanceMethod(
+                    method,
+                    new InstanceMethodModel(
+                            declaringIface.getQualifiedName().toString(),
+                            mName,
+                            returnTypeSource,
+                            returnsVoid,
+                            extraTypeParams,
+                            callTypeArgNames,
+                            forwardedParams,
+                            isVarArgs,
+                            thrownTypes,
+                            overrideKind),
+                    erasedForwardedSig));
+        }
+
+        return hasErrors ? ModelExtractor.Status.ERROR : ModelExtractor.Status.OK;
+    }
+
+    boolean validateInstanceMethodCollisions(
+            List<ValidatedInstanceMethod> methods,
+            Map<String, String> existingMemberSigs) {
+        boolean ok = true;
+        for (ValidatedInstanceMethod vm : methods) {
+            if (vm.model().objectOverrideKind() != ObjectOverrideKind.NONE) {
+                continue;
+            }
+            String conflict = existingMemberSigs.get(vm.erasedForwardedSig());
+            if (conflict != null) {
+                error(vm.element(), "@InstanceMethod '" + vm.erasedForwardedSig()
+                        + "' collides with " + conflict);
+                ok = false;
+            }
+        }
+        return ok;
+    }
+
+    static List<InstanceMethodModel> unwrapInstanceMethods(List<ValidatedInstanceMethod> validated) {
+        List<InstanceMethodModel> out = new ArrayList<>(validated.size());
+        for (ValidatedInstanceMethod vm : validated) {
+            out.add(vm.model());
+        }
+        return out;
+    }
+
+    static boolean hasObjectOverride(List<InstanceMethodModel> methods, ObjectOverrideKind kind) {
+        for (InstanceMethodModel im : methods) {
+            if (im.objectOverrideKind() == kind) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static void emitInstanceMethods(StringBuilder sb, List<InstanceMethodModel> instanceMethods, String indent) {
+        for (InstanceMethodModel im : instanceMethods) {
+            if (im.objectOverrideKind() != ObjectOverrideKind.NONE) {
+                sb.append(indent).append("@java.lang.Override\n");
+            }
+            sb.append(indent).append("public ");
+            if (!im.extraTypeParams().isEmpty()) {
+                sb.append('<');
+                for (int i = 0; i < im.extraTypeParams().size(); i++) {
+                    if (i > 0) {
+                        sb.append(", ");
+                    }
+                    sb.append(im.extraTypeParams().get(i).declaration());
+                }
+                sb.append("> ");
+            }
+            sb.append(im.returnTypeSource()).append(' ').append(im.methodName()).append('(');
+            for (int i = 0; i < im.params().size(); i++) {
+                if (i > 0) {
+                    sb.append(", ");
+                }
+                InstanceMethodParam p = im.params().get(i);
+                sb.append(p.typeSource()).append(' ').append(p.name());
+            }
+            sb.append(')');
+            if (!im.thrownTypes().isEmpty()) {
+                sb.append(" throws ");
+                for (int i = 0; i < im.thrownTypes().size(); i++) {
+                    if (i > 0) {
+                        sb.append(", ");
+                    }
+                    sb.append(im.thrownTypes().get(i));
+                }
+            }
+            sb.append(" {\n");
+            sb.append(indent).append("    ");
+            if (!im.returnsVoid()) {
+                sb.append("return ");
+            }
+            sb.append(im.declaringInterfaceQualifiedName()).append('.');
+            if (!im.callTypeArgNames().isEmpty()) {
+                sb.append('<');
+                for (int i = 0; i < im.callTypeArgNames().size(); i++) {
+                    if (i > 0) {
+                        sb.append(", ");
+                    }
+                    sb.append(im.callTypeArgNames().get(i));
+                }
+                sb.append('>');
+            }
+            sb.append(im.methodName()).append("(this");
+            for (InstanceMethodParam p : im.params()) {
+                sb.append(", ").append(p.name());
+            }
+            sb.append(");\n");
+            sb.append(indent).append("}\n\n");
+        }
+    }
+
+    static String eraseSourceType(String typeSource) {
+        StringBuilder sb = new StringBuilder(typeSource.length());
+        int depth = 0;
+        for (int i = 0; i < typeSource.length(); i++) {
+            char c = typeSource.charAt(i);
+            if (c == '<') {
+                depth++;
+            } else if (c == '>') {
+                depth--;
+            } else if (depth == 0) {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private String resolveTypeSource(TypeMirror type, Set<String> typeParamScope, IntraUnitSymbols intraSymbols) {
+        if (containsErrorType(type)) {
+            return intraSymbols != null ? intraSymbols.resolveErrorTypeSource(type, typeParamScope) : null;
+        }
+        return formatType(type);
+    }
+
+    private String findConflictingInstanceMethodAnnotation(ExecutableElement method) {
+        if (findAnnotation(method, POST_BUILD_FQCN) != null) {
+            return "@PostBuild";
+        }
+        if (findAnnotation(method, DERIVED_FQCN) != null) {
+            return "@Derived";
+        }
+        if (findAnnotation(method, DEFAULTS_TO_STRING_FQCN) != null) {
+            return "@DefaultsToString";
+        }
+        if (findAnnotation(method, DEFAULTS_TO_INTEGER_FQCN) != null) {
+            return "@DefaultsToInteger";
+        }
+        if (findAnnotation(method, DEFAULTS_TO_CLASS_FQCN) != null) {
+            return "@DefaultsToClass";
+        }
+        if (findAnnotation(method, TRANSFORM_BY_FQCN) != null) {
+            return "@TransformBy";
+        }
+        return null;
     }
 
     void error(Element element, String message) {

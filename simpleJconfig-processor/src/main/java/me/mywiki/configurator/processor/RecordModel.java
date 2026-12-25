@@ -59,6 +59,7 @@ final class RecordModel {
     final List<ConfigModel.TypeParam> typeParams;
     final List<PropertyModel> properties;
     final List<PostBuildHook> postBuildHooks;
+    final List<ProcessorSupport.InstanceMethodModel> instanceMethods;
     final TypeElement roElement;
 
     RecordModel(
@@ -77,6 +78,7 @@ final class RecordModel {
             List<ConfigModel.TypeParam> typeParams,
             List<PropertyModel> properties,
             List<PostBuildHook> postBuildHooks,
+            List<ProcessorSupport.InstanceMethodModel> instanceMethods,
             TypeElement roElement) {
         this.packageName = packageName;
         this.roQualifiedName = roQualifiedName;
@@ -93,6 +95,7 @@ final class RecordModel {
         this.typeParams = List.copyOf(typeParams);
         this.properties = List.copyOf(properties);
         this.postBuildHooks = List.copyOf(postBuildHooks);
+        this.instanceMethods = List.copyOf(instanceMethods);
         this.roElement = roElement;
     }
 

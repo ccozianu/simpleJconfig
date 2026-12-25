@@ -136,9 +136,18 @@ final class SourceEmitter {
             sb.append(mInd).append("}\n\n");
         }
 
-        emitEquals(sb, model, mInd);
-        emitHashCode(sb, model, mInd);
-        emitToString(sb, model, mInd);
+        // Forwarding @InstanceMethod methods
+        ProcessorSupport.emitInstanceMethods(sb, model.instanceMethods, mInd);
+
+        if (!ProcessorSupport.hasObjectOverride(model.instanceMethods, ProcessorSupport.ObjectOverrideKind.EQUALS)) {
+            emitEquals(sb, model, mInd);
+        }
+        if (!ProcessorSupport.hasObjectOverride(model.instanceMethods, ProcessorSupport.ObjectOverrideKind.HASH_CODE)) {
+            emitHashCode(sb, model, mInd);
+        }
+        if (!ProcessorSupport.hasObjectOverride(model.instanceMethods, ProcessorSupport.ObjectOverrideKind.TO_STRING)) {
+            emitToString(sb, model, mInd);
+        }
 
         if (model.pairedMode) {
             if (!defaultMethodProps.isEmpty()) {

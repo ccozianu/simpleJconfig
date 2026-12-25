@@ -58,6 +58,7 @@ final class ConfigModel {
     final List<TypeParam> typeParams;
     final List<PropertyModel> properties;
     final List<RecordModel.PostBuildHook> postBuildHooks;
+    final List<ProcessorSupport.InstanceMethodModel> instanceMethods;
     final TypeElement configElement;
     final TypeElement pairedBuilderElement;
 
@@ -77,6 +78,7 @@ final class ConfigModel {
             List<TypeParam> typeParams,
             List<PropertyModel> properties,
             List<RecordModel.PostBuildHook> postBuildHooks,
+            List<ProcessorSupport.InstanceMethodModel> instanceMethods,
             TypeElement configElement,
             TypeElement pairedBuilderElement) {
         this.packageName = packageName;
@@ -94,6 +96,7 @@ final class ConfigModel {
         this.typeParams = List.copyOf(typeParams);
         this.properties = List.copyOf(properties);
         this.postBuildHooks = List.copyOf(postBuildHooks);
+        this.instanceMethods = List.copyOf(instanceMethods);
         this.configElement = configElement;
         this.pairedBuilderElement = pairedBuilderElement;
     }

@@ -183,11 +183,17 @@ final class RecordSourceEmitter {
         sb.append(mInd).append("    return new _Frozen").append(diamond).append("(this);\n");
         sb.append(mInd).append("}\n\n");
 
-        // Mutable records intentionally inherit Object identity equals() and hashCode().
+        // Forwarding @InstanceMethod methods
+        ProcessorSupport.emitInstanceMethods(sb, model.instanceMethods, mInd);
+
+        // Mutable records intentionally inherit Object identity equals() and hashCode(),
+        // unless explicitly overridden via @InstanceMethod.
         // Frozen snapshots (_Frozen) acquire value-based equals() and hashCode().
 
-        // Cycle-safe toString()
-        emitToString(sb, model, model.recordSimpleName, "this.", mInd);
+        // Cycle-safe toString() unless explicitly overridden via @InstanceMethod
+        if (!ProcessorSupport.hasObjectOverride(model.instanceMethods, ProcessorSupport.ObjectOverrideKind.TO_STRING)) {
+            emitToString(sb, model, model.recordSimpleName, "this.", mInd);
+        }
 
         // Nested Builder class
         emitNestedBuilder(sb, model, builderHooks, mInd);

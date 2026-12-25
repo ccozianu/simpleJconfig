@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import me.mywiki.configurator.Derived;
 import me.mywiki.configurator.ExcludeFromEquals;
 import me.mywiki.configurator.ExcludeFromToString;
+import me.mywiki.configurator.InstanceMethod;
 import me.mywiki.configurator.Nullable;
 import me.mywiki.configurator.PostBuild;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToClass;
@@ -394,5 +395,38 @@ class GeneratedRecordTests {
         }
 
         assertEquals(List.of("pending=1/1", "solved=42", "pending=1/1", "solved=42"), described);
+    }
+
+    @SimpleRecord
+    public interface ITaskNodeRO {
+        String id();
+        default int remainingDeps() { return 0; }
+
+        @InstanceMethod
+        static void resolveOne(TaskNode self, TaskNode dep) {
+            self.remainingDeps = Math.max(0, self.remainingDeps - 1);
+            if (dep != null && self.remainingDeps == 0) {
+                self.id = self.id + "!";
+            }
+        }
+
+        @InstanceMethod
+        static String toString(TaskNode self) {
+            return "TaskNode<" + self.id + ":" + self.remainingDeps + ">";
+        }
+    }
+
+    @Test
+    void instanceMethodsMutateAndOverrideToStringOnSimpleRecord() {
+        TaskNode dep = TaskNode.builder().id("dep").done();
+        TaskNode node = TaskNode.builder().id("main").remainingDeps(2).done();
+        node.resolveOne(dep);
+        assertEquals("TaskNode<main:1>", node.toString());
+        node.resolveOne(dep);
+        assertEquals("TaskNode<main!:0>", node.toString());
+
+        // Frozen snapshots retain their own generated value-based toString()
+        ITaskNodeRO frozen = node.freeze();
+        assertTrue(frozen.toString().startsWith("TaskNode[frozen]{"), frozen.toString());
     }
 }

@@ -92,6 +92,7 @@ final class ModelExtractor {
             ProcessorSupport.ShadowPlacement placement,
             ProcessorSupport.IntraUnitSymbols intraSymbols,
             Map<TypeElement, List<ExecutableElement>> roundPostBuildIndex,
+            Map<TypeElement, List<ExecutableElement>> roundInstanceMethodIndex,
             boolean isEcj,
             List<ProcessorSupport.PendingEcjHookCheck> pendingEcjChecks,
             boolean finalRound) {
@@ -251,6 +252,8 @@ final class ModelExtractor {
 
         List<ExecutableElement> readerMethods = support.collectInterfaceMethods(configElement);
         List<ExecutableElement> postBuildCandidates = support.collectPostBuildMethods(configElement, roundPostBuildIndex);
+        List<ExecutableElement> instanceMethodCandidates =
+                support.collectInstanceMethods(configElement, roundInstanceMethodIndex);
 
         List<RecordModel.PostBuildHook> postBuildHooks = new ArrayList<>();
         Set<ExecutableElement> seenPostBuildElements = new LinkedHashSet<>();
@@ -270,13 +273,37 @@ final class ModelExtractor {
             hasErrors = true;
         }
 
+        String expectedClassDisplay = implSimpleName + ProcessorSupport.formatTypeArgs(typeParams);
+        List<ProcessorSupport.ValidatedInstanceMethod> validatedInstanceMethods = new ArrayList<>();
+        Set<ExecutableElement> seenInstanceMethodElements = new LinkedHashSet<>();
+        Status instanceMethodStatus = support.validateInstanceMethods(
+                configElement,
+                instanceMethodCandidates,
+                seenInstanceMethodElements,
+                validatedInstanceMethods,
+                expectedClassDisplay,
+                generatedFqcn,
+                implSimpleName,
+                typeParams,
+                intraSymbols,
+                isEcj,
+                finalRound);
+        if (instanceMethodStatus == Status.DEFERRED) {
+            return ExtractionResult.deferred();
+        }
+        if (instanceMethodStatus == Status.ERROR) {
+            hasErrors = true;
+        }
+
         boolean hasCloneBuilder = false;
         boolean hasFromCollisionOnImpl = false;
         boolean hasFromCollisionOnBuilder = false;
         Map<String, ConfigModel.PropertyModel> properties = new LinkedHashMap<>();
 
         for (ExecutableElement method : readerMethods) {
-            if (seenPostBuildElements.contains(method) || support.isObjectContractMethod(method)) {
+            if (seenPostBuildElements.contains(method)
+                    || seenInstanceMethodElements.contains(method)
+                    || support.isObjectContractMethod(method)) {
                 continue;
             }
 
@@ -442,6 +469,30 @@ final class ModelExtractor {
             }
         }
 
+        if (!validatedInstanceMethods.isEmpty()) {
+            Map<String, String> existingMemberSigs = new LinkedHashMap<>();
+            for (ConfigModel.PropertyModel p : properties.values()) {
+                existingMemberSigs.put(p.name() + "()", "property getter '" + p.name() + "()'");
+            }
+            if (!properties.containsKey("builder")) {
+                existingMemberSigs.put("builder()", "static factory 'builder()'");
+            }
+            if (!properties.containsKey("create")) {
+                existingMemberSigs.put("create()", "static factory 'create()'");
+            }
+            existingMemberSigs.put("__newBuilder()", "static factory '__newBuilder()'");
+            if (!hasFromCollisionOnImpl) {
+                existingMemberSigs.put("from(" + erasedConfigType.toString() + ")",
+                        "static factory 'from(" + configQualifiedName + ")'");
+            }
+            if (!pairedMode || hasCloneBuilder) {
+                existingMemberSigs.put("cloneBuilder()", "generated method 'cloneBuilder()'");
+            }
+            if (!support.validateInstanceMethodCollisions(validatedInstanceMethods, existingMemberSigs)) {
+                hasErrors = true;
+            }
+        }
+
         if (hasErrors) {
             return ExtractionResult.error();
         }
@@ -463,6 +514,7 @@ final class ModelExtractor {
                 typeParams,
                 new ArrayList<>(properties.values()),
                 postBuildHooks,
+                ProcessorSupport.unwrapInstanceMethods(validatedInstanceMethods),
                 configElement,
                 pairedBuilderElement));
     }

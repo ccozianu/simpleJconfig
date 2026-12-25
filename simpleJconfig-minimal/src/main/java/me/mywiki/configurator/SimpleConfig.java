@@ -23,6 +23,11 @@ import java.lang.annotation.Target;
  * <p>Interfaces not starting with {@code I<Upper>} generate {@code <InterfaceSimpleName>Impl}
  * (with nested {@code Builder}) unless overridden via {@link #name()} / {@link #builderName()}.
  *
+ * <p>Because {@code @SimpleConfig} instances are read-only, the generated class implements
+ * value-based {@code equals()} and {@code hashCode()} (excluding any property annotated with
+ * {@link ExcludeFromEquals}) and a cycle-safe {@code toString()} (backed by {@link ToStringSupport}
+ * and excluding any property annotated with {@link ExcludeFromToString}).
+ *
  * <p>Paired-interface mode ({@code @SimpleConfig(builder = MyBuilder.class)}) is also supported.
  */
 @Retention(RetentionPolicy.RUNTIME)

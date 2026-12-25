@@ -14,7 +14,8 @@
 - **Collision-free `Sjc<TopLevel>` shadow namespaces** — every compilation unit `Foo.java` emits a single owned shadow file `SjcFoo.java` in the same package (mirroring nested enclosing types as `Sjc<Enclosing>` static containers and nesting `<Name>.Builder` inside `<Name>`). One `import static my.pkg.SjcFoo.*;` brings `<Name>.builder()` directly into scope while keeping sibling files (`Part1` vs `Part2`) completely isolated.
 - **Named / keyword construction & copy-with-modify** — every config and record gets `<Name>.builder()` and `cloneBuilder()` (Java's missing `{ rec with field = newVal }`).
 - **Real Java `default` methods as defaults** — use plain typed Java expressions (even referencing other properties in any order, evaluated safely with cycle detection), plus `@DefaultsToString`, `@DefaultsToInteger`, `@DefaultsToClass`, `@TransformBy`, and `@Derived`.
-- **Ergonomic mutable records (`@SimpleRecord`)** — when Java `record` gets in your way (no defaults, no keyword constructors, `final` fields blocking `cell.solvedDepsCount++`), `@SimpleRecord` gives you direct mutable fields, default constructors, `@PostBuild` hooks, detached immutable `freeze()` snapshots, and **fail-fast `hashCode()`** that throws until frozen.
+- **Ergonomic mutable records (`@SimpleRecord`)** — when Java `record` gets in your way (no defaults, no keyword constructors, `final` fields blocking `cell.solvedDepsCount++`), `@SimpleRecord` gives you direct mutable fields, default constructors, `@PostBuild` hooks, **object identity `equals`/`hashCode`** on mutable instances, detached immutable `freeze()` snapshots with **value-based `equals`/`hashCode`**, and cycle-safe `toString()`.
+- **Fine-grained `toString` / `equals` control** — `@ExcludeFromToString` and `@ExcludeFromEquals` (which also excludes from `hashCode()` to uphold the contract) let you omit secrets, caches, or graph back-edges, while `ToStringSupport` prevents `StackOverflowError` on cyclic object graphs.
 
 ---
 
@@ -201,13 +202,15 @@ assert cell.solvedDepsCount() == 1;
 // 3. Copy-with-modification (re-runs @PostBuild on the builder)
 Cell shifted = cell.cloneBuilder().col(8).coords(null).done();
 
-// 4. Fail-fast hashCode() prevents mutable keys in HashSet / HashMap!
-// cell.hashCode(); // -> throws IllegalStateException("Cannot call hashCode() on mutable Cell; call freeze() first")
+// 4. Mutable records use Object identity equals() and hashCode()!
+//    Safe in HashMap/HashSet by identity; never equals a different instance or a frozen snapshot.
 
-// 5. Freeze into a detached immutable ICellRO snapshot when you need immutability or hashing
+// 5. Freeze into a detached immutable ICellRO snapshot to acquire value semantics
 ICellRO frozen = cell.freeze();          // defensive unmodifiable copies for List/Set/Map & primitive arrays
 Set<ICellRO> visited = new HashSet<>();
-visited.add(frozen);                     // safe! value-based hashCode() & symmetric equals()
+visited.add(frozen);                     // value-based hashCode() & symmetric equals() across frozen snapshots
+
+// 6. Cycle-safe toString() out of the box (plus @ExcludeFromToString / @ExcludeFromEquals for back-edges)
 ```
 
 ### Algebraic Sum Types with Sealed Interfaces (Java 21+)

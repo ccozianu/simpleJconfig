@@ -22,6 +22,8 @@ import java.util.function.Function;
 import org.junit.jupiter.api.Test;
 
 import me.mywiki.configurator.Derived;
+import me.mywiki.configurator.ExcludeFromEquals;
+import me.mywiki.configurator.ExcludeFromToString;
 import me.mywiki.configurator.Nullable;
 import me.mywiki.configurator.PostBuild;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToClass;
@@ -112,6 +114,18 @@ class GeneratedRecordTests {
                 b.version(1);
             }
         }
+    }
+
+    @SimpleRecord
+    public interface IGraphNodeRO {
+        String name();
+        @Nullable
+        @ExcludeFromToString
+        @ExcludeFromEquals
+        IGraphNodeRO parent();
+
+        @Nullable
+        IGraphNodeRO peer();
     }
 
     public sealed interface CellState permits CellState.ISolvedRO, CellState.IPendingDepsRO {
@@ -238,22 +252,30 @@ class GeneratedRecordTests {
     }
 
     @Test
-    void hashCodeThrowsOnMutableAndWorksOnFrozen() {
-        Cell cell = Cell.builder().row(1).col(2).done();
+    void mutableRecordsUseIdentitySemanticsWhileFrozenAcquiresValueSemantics() {
+        Cell cell1 = Cell.builder().row(1).col(2).done();
+        Cell cell2 = Cell.builder().row(1).col(2).done();
 
-        IllegalStateException ex = assertThrows(IllegalStateException.class, cell::hashCode);
-        assertTrue(ex.getMessage().contains("freeze()"));
+        // Mutable records inherit Object identity equals() and hashCode()
+        assertEquals(cell1, cell1);
+        assertNotEquals(cell1, cell2);
+        assertEquals(System.identityHashCode(cell1), cell1.hashCode());
 
-        Set<ICellRO> set = new HashSet<>();
-        assertThrows(IllegalStateException.class, () -> set.add(cell));
+        // Safe in HashSet/HashMap by object identity even across mutations
+        Set<Object> set = new HashSet<>();
+        set.add(cell1);
+        cell1.row = 99;
+        assertTrue(set.contains(cell1));
+        cell1.row = 1;
 
-        ICellRO frozen1 = cell.freeze();
+        // Frozen snapshots acquire value semantics and are never equal to mutable instances
+        ICellRO frozen1 = cell1.freeze();
         ICellRO frozen2 = Cell.builder().row(1).col(2).doneFrozen();
 
         assertEquals(frozen1, frozen2);
         assertEquals(frozen1.hashCode(), frozen2.hashCode());
-        assertEquals(cell, frozen1);
-        assertEquals(frozen1, cell);
+        assertNotEquals(cell1, frozen1);
+        assertNotEquals(frozen1, cell1);
 
         set.add(frozen1);
         assertTrue(set.contains(frozen2));
@@ -302,7 +324,9 @@ class GeneratedRecordTests {
         ICellRO frozen = Cell.builder().row(8).col(9).doneFrozen();
         Cell copy = Cell.copyOf(frozen);
 
-        assertEquals(frozen, copy);
+        // Mutable copy has identity semantics; re-freezing matches original snapshot by value
+        assertNotEquals(frozen, copy);
+        assertEquals(frozen, copy.freeze());
         copy.row = 88;
         assertEquals(8, frozen.row());
         assertEquals(88, copy.row);
@@ -313,7 +337,7 @@ class GeneratedRecordTests {
         Box<String> box = Box.<String>builder().value("hello").version(0).done();
         assertEquals("hello", box.value);
         assertEquals(1, box.version);
-        assertThrows(IllegalStateException.class, box::hashCode);
+        assertEquals(System.identityHashCode(box), box.hashCode());
 
         assertThrows(MissingPropertyException.class, () -> Box.<String>builder().done());
 
@@ -321,6 +345,30 @@ class GeneratedRecordTests {
         assertEquals("hello", frozen.value());
         assertEquals(1, frozen.version());
         assertEquals(frozen.hashCode(), Box.<String>builder().value("hello").version(1).doneFrozen().hashCode());
+    }
+
+    @Test
+    void excludeAnnotationsAndCycleSafeToStringWorkOnGraphs() {
+        GraphNode a = GraphNode.builder().name("A").done();
+        GraphNode b = GraphNode.builder().name("B").parent(a).peer(a).done();
+        a.setPeer(b);
+
+        // Cyclic peer graph does not StackOverflowError in toString()
+        String str = a.toString();
+        assertTrue(str.contains("name=A"), str);
+        assertTrue(str.contains("name=B"), str);
+        assertTrue(str.contains("[cycle]"), str);
+        assertTrue(!str.contains("parent="), "@ExcludeFromToString must omit parent: " + str);
+
+        // @ExcludeFromEquals excludes parent from both frozen equals() and hashCode()
+        IGraphNodeRO f1 = GraphNode.builder().name("X").parent(a).doneFrozen();
+        IGraphNodeRO f2 = GraphNode.builder().name("X").parent(b).doneFrozen();
+        assertEquals(f1, f2);
+        assertEquals(f1.hashCode(), f2.hashCode());
+
+        // Non-excluded peer still participates in frozen equality
+        IGraphNodeRO f3 = GraphNode.builder().name("X").parent(a).peer(b).doneFrozen();
+        assertNotEquals(f1, f3);
     }
 
     @Test

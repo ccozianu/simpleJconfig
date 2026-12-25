@@ -30,6 +30,8 @@ final class ConfigModel {
             boolean isArray,
             boolean isPrimitiveArray,
             boolean nullable,
+            boolean excludeFromToString,
+            boolean excludeFromEquals,
             DefaultKind defaultKind,
             String defaultLiteral,
             boolean defaultClassGeneric,

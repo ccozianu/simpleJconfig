@@ -28,6 +28,8 @@ final class RecordModel {
             boolean isArray,
             boolean isPrimitiveArray,
             boolean nullable,
+            boolean excludeFromToString,
+            boolean excludeFromEquals,
             FreezeCopyKind freezeCopyKind,
             ConfigModel.DefaultKind defaultKind,
             String defaultLiteral,

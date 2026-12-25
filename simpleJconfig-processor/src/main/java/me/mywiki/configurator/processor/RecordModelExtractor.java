@@ -406,6 +406,8 @@ final class RecordModelExtractor {
             }
 
             RecordModel.FreezeCopyKind freezeCopyKind = determineFreezeCopyKind(propType, typeSource, isPrimitiveArray);
+            boolean excludeFromToString = support.findAnnotation(method, ProcessorSupport.EXCLUDE_FROM_TO_STRING_FQCN) != null;
+            boolean excludeFromEquals = support.findAnnotation(method, ProcessorSupport.EXCLUDE_FROM_EQUALS_FQCN) != null;
 
             properties.put(mName, new RecordModel.PropertyModel(
                     mName,
@@ -417,6 +419,8 @@ final class RecordModelExtractor {
                     isArray,
                     isPrimitiveArray,
                     nullable,
+                    excludeFromToString,
+                    excludeFromEquals,
                     freezeCopyKind,
                     defRes.defaultKind(),
                     defRes.defaultLiteral(),

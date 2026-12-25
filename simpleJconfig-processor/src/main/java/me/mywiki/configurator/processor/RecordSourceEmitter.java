@@ -183,17 +183,10 @@ final class RecordSourceEmitter {
         sb.append(mInd).append("    return new _Frozen").append(diamond).append("(this);\n");
         sb.append(mInd).append("}\n\n");
 
-        // equals (symmetric across mutable Record and _Frozen)
-        emitEquals(sb, model, "this.", mInd);
+        // Mutable records intentionally inherit Object identity equals() and hashCode().
+        // Frozen snapshots (_Frozen) acquire value-based equals() and hashCode().
 
-        // hashCode() fails fast on mutable instances!
-        sb.append(mInd).append("@java.lang.Override\n");
-        sb.append(mInd).append("public int hashCode() {\n");
-        sb.append(mInd).append("    throw new java.lang.IllegalStateException(\"Cannot call hashCode() on mutable ")
-                .append(model.recordSimpleName).append("; call freeze() first\");\n");
-        sb.append(mInd).append("}\n\n");
-
-        // toString()
+        // Cycle-safe toString()
         emitToString(sb, model, model.recordSimpleName, "this.", mInd);
 
         // Nested Builder class
@@ -540,28 +533,33 @@ final class RecordSourceEmitter {
     }
 
     private static void emitEquals(StringBuilder sb, RecordModel model, String selfFieldPrefix, String indent) {
+        List<RecordModel.PropertyModel> eqProps = new ArrayList<>();
+        for (RecordModel.PropertyModel p : model.properties) {
+            if (!p.excludeFromEquals()) {
+                eqProps.add(p);
+            }
+        }
         sb.append(indent).append("@java.lang.Override\n");
         sb.append(indent).append("public boolean equals(java.lang.Object _o) {\n");
         sb.append(indent).append("    if (this == _o) {\n");
         sb.append(indent).append("        return true;\n");
         sb.append(indent).append("    }\n");
-        sb.append(indent).append("    if (!(_o instanceof ").append(model.recordSimpleName)
-                .append(") && !(_o instanceof _Frozen)) {\n");
+        sb.append(indent).append("    if (!(_o instanceof _Frozen)) {\n");
         sb.append(indent).append("        return false;\n");
         sb.append(indent).append("    }\n");
-        sb.append(indent).append("    ").append(model.roQualifiedName).append(model.wildcardTypeArgs())
-                .append(" _other = (").append(model.roQualifiedName).append(model.wildcardTypeArgs()).append(") _o;\n");
-        if (model.properties.isEmpty()) {
+        sb.append(indent).append("    _Frozen").append(model.wildcardTypeArgs())
+                .append(" _other = (_Frozen").append(model.wildcardTypeArgs()).append(") _o;\n");
+        if (eqProps.isEmpty()) {
             sb.append(indent).append("    return true;\n");
         } else {
             sb.append(indent).append("    return ");
-            for (int i = 0; i < model.properties.size(); i++) {
+            for (int i = 0; i < eqProps.size(); i++) {
                 if (i > 0) {
                     sb.append("\n").append(indent).append("            && ");
                 }
-                RecordModel.PropertyModel p = model.properties.get(i);
+                RecordModel.PropertyModel p = eqProps.get(i);
                 String a = selfFieldPrefix + p.name();
-                String b = "_other." + p.name() + "()";
+                String b = "_other._f_" + p.name();
                 if (p.typeKind() == TypeKind.FLOAT) {
                     sb.append("java.lang.Float.compare(").append(a).append(", ").append(b).append(") == 0");
                 } else if (p.typeKind() == TypeKind.DOUBLE) {
@@ -586,6 +584,9 @@ final class RecordSourceEmitter {
         sb.append(indent).append("public int hashCode() {\n");
         sb.append(indent).append("    int _h = 1;\n");
         for (RecordModel.PropertyModel p : model.properties) {
+            if (p.excludeFromEquals()) {
+                continue;
+            }
             String f = "this._f_" + p.name();
             String elemHash = switch (p.typeKind()) {
                 case BOOLEAN -> "java.lang.Boolean.hashCode(" + f + ")";
@@ -618,11 +619,27 @@ final class RecordSourceEmitter {
             String label,
             String selfFieldPrefix,
             String indent) {
+        List<RecordModel.PropertyModel> strProps = new ArrayList<>();
+        for (RecordModel.PropertyModel p : model.properties) {
+            if (!p.excludeFromToString()) {
+                strProps.add(p);
+            }
+        }
         sb.append(indent).append("@java.lang.Override\n");
         sb.append(indent).append("public java.lang.String toString() {\n");
-        sb.append(indent).append("    return \"").append(label).append("{");
-        for (int i = 0; i < model.properties.size(); i++) {
-            RecordModel.PropertyModel p = model.properties.get(i);
+        if (strProps.isEmpty()) {
+            sb.append(indent).append("    return \"").append(label).append("{}\";\n");
+            sb.append(indent).append("}\n");
+            return;
+        }
+        sb.append(indent).append("    if (!me.mywiki.configurator.ToStringSupport.enter(this)) {\n");
+        sb.append(indent).append("        return \"").append(label)
+                .append("@\" + java.lang.Integer.toHexString(java.lang.System.identityHashCode(this)) + \"[cycle]\";\n");
+        sb.append(indent).append("    }\n");
+        sb.append(indent).append("    try {\n");
+        sb.append(indent).append("        return \"").append(label).append("{");
+        for (int i = 0; i < strProps.size(); i++) {
+            RecordModel.PropertyModel p = strProps.get(i);
             if (i > 0) {
                 sb.append(", ");
             }
@@ -638,6 +655,9 @@ final class RecordSourceEmitter {
             sb.append(p.name()).append("=\" + ").append(valExpr).append(" + \"");
         }
         sb.append("}\";\n");
+        sb.append(indent).append("    } finally {\n");
+        sb.append(indent).append("        me.mywiki.configurator.ToStringSupport.exit(this);\n");
+        sb.append(indent).append("    }\n");
         sb.append(indent).append("}\n");
     }
 

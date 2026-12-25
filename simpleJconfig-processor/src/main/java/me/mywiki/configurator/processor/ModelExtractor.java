@@ -410,6 +410,9 @@ final class ModelExtractor {
                 continue;
             }
 
+            boolean excludeFromToString = support.findAnnotation(method, ProcessorSupport.EXCLUDE_FROM_TO_STRING_FQCN) != null;
+            boolean excludeFromEquals = support.findAnnotation(method, ProcessorSupport.EXCLUDE_FROM_EQUALS_FQCN) != null;
+
             properties.put(mName, new ConfigModel.PropertyModel(
                     mName,
                     ProcessorSupport.isSetMethodName(mName),
@@ -419,6 +422,8 @@ final class ModelExtractor {
                     isArray,
                     isPrimitiveArray,
                     nullable,
+                    excludeFromToString,
+                    excludeFromEquals,
                     defRes.defaultKind(),
                     defRes.defaultLiteral(),
                     defRes.defaultClassGeneric(),

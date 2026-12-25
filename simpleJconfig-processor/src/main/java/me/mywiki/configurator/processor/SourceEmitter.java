@@ -537,6 +537,12 @@ final class SourceEmitter {
     }
 
     private static void emitEquals(StringBuilder sb, ConfigModel model, String ind) {
+        List<ConfigModel.PropertyModel> eqProps = new ArrayList<>();
+        for (ConfigModel.PropertyModel p : model.properties) {
+            if (!p.excludeFromEquals()) {
+                eqProps.add(p);
+            }
+        }
         sb.append(ind).append("@java.lang.Override\n");
         sb.append(ind).append("public boolean equals(java.lang.Object _o) {\n");
         sb.append(ind).append("    if (this == _o) {\n");
@@ -547,15 +553,15 @@ final class SourceEmitter {
         sb.append(ind).append("    }\n");
         sb.append(ind).append("    ").append(model.implSimpleName).append(model.wildcardTypeArgs())
                 .append(" _other = (").append(model.implSimpleName).append(model.wildcardTypeArgs()).append(") _o;\n");
-        if (model.properties.isEmpty()) {
+        if (eqProps.isEmpty()) {
             sb.append(ind).append("    return true;\n");
         } else {
             sb.append(ind).append("    return ");
-            for (int i = 0; i < model.properties.size(); i++) {
+            for (int i = 0; i < eqProps.size(); i++) {
                 if (i > 0) {
                     sb.append("\n").append(ind).append("            && ");
                 }
-                ConfigModel.PropertyModel p = model.properties.get(i);
+                ConfigModel.PropertyModel p = eqProps.get(i);
                 String a = "this._f_" + p.name();
                 String b = "_other._f_" + p.name();
                 if (p.typeKind() == TypeKind.FLOAT) {
@@ -582,6 +588,9 @@ final class SourceEmitter {
         sb.append(ind).append("public int hashCode() {\n");
         sb.append(ind).append("    int _h = 1;\n");
         for (ConfigModel.PropertyModel p : model.properties) {
+            if (p.excludeFromEquals()) {
+                continue;
+            }
             String f = "this._f_" + p.name();
             String elemHash = switch (p.typeKind()) {
                 case BOOLEAN -> "java.lang.Boolean.hashCode(" + f + ")";
@@ -610,11 +619,27 @@ final class SourceEmitter {
 
     private static void emitToString(StringBuilder sb, ConfigModel model, String ind) {
         String displayName = model.conventionMode ? model.implSimpleName : model.configSimpleDisplayName;
+        List<ConfigModel.PropertyModel> strProps = new ArrayList<>();
+        for (ConfigModel.PropertyModel p : model.properties) {
+            if (!p.excludeFromToString()) {
+                strProps.add(p);
+            }
+        }
         sb.append(ind).append("@java.lang.Override\n");
         sb.append(ind).append("public java.lang.String toString() {\n");
-        sb.append(ind).append("    return \"").append(displayName).append("{");
-        for (int i = 0; i < model.properties.size(); i++) {
-            ConfigModel.PropertyModel p = model.properties.get(i);
+        if (strProps.isEmpty()) {
+            sb.append(ind).append("    return \"").append(displayName).append("{}\";\n");
+            sb.append(ind).append("}\n");
+            return;
+        }
+        sb.append(ind).append("    if (!me.mywiki.configurator.ToStringSupport.enter(this)) {\n");
+        sb.append(ind).append("        return \"").append(displayName)
+                .append("@\" + java.lang.Integer.toHexString(java.lang.System.identityHashCode(this)) + \"[cycle]\";\n");
+        sb.append(ind).append("    }\n");
+        sb.append(ind).append("    try {\n");
+        sb.append(ind).append("        return \"").append(displayName).append("{");
+        for (int i = 0; i < strProps.size(); i++) {
+            ConfigModel.PropertyModel p = strProps.get(i);
             if (i > 0) {
                 sb.append(", ");
             }
@@ -630,6 +655,9 @@ final class SourceEmitter {
             sb.append(p.name()).append("=\" + ").append(valExpr).append(" + \"");
         }
         sb.append("}\";\n");
+        sb.append(ind).append("    } finally {\n");
+        sb.append(ind).append("        me.mywiki.configurator.ToStringSupport.exit(this);\n");
+        sb.append(ind).append("    }\n");
         sb.append(ind).append("}\n");
     }
 

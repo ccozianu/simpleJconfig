@@ -32,6 +32,8 @@ import javax.lang.model.util.Types;
 import javax.tools.Diagnostic;
 
 import me.mywiki.configurator.Derived;
+import me.mywiki.configurator.ExcludeFromEquals;
+import me.mywiki.configurator.ExcludeFromToString;
 import me.mywiki.configurator.PostBuild;
 import me.mywiki.configurator.ReflectiveConfigurator;
 
@@ -45,6 +47,8 @@ final class ProcessorSupport {
     static final String SHADOW_PREFIX = "Sjc";
     static final String DERIVED_FQCN = Derived.class.getCanonicalName();
     static final String POST_BUILD_FQCN = PostBuild.class.getCanonicalName();
+    static final String EXCLUDE_FROM_TO_STRING_FQCN = ExcludeFromToString.class.getCanonicalName();
+    static final String EXCLUDE_FROM_EQUALS_FQCN = ExcludeFromEquals.class.getCanonicalName();
     static final String DEFAULTS_TO_STRING_FQCN = ReflectiveConfigurator.DefaultsToString.class.getCanonicalName();
     static final String DEFAULTS_TO_INTEGER_FQCN = ReflectiveConfigurator.DefaultsToInteger.class.getCanonicalName();
     static final String DEFAULTS_TO_CLASS_FQCN = ReflectiveConfigurator.DefaultsToClass.class.getCanonicalName();

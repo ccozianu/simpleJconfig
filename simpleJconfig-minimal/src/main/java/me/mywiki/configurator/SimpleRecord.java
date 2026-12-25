@@ -18,7 +18,26 @@ import java.lang.annotation.Target;
  * <p>The annotated interface must follow the mandatory {@code I<Name>RO} naming convention
  * (for example, {@code ICellRO} generates {@code Cell} and {@code Cell.Builder}).
  *
- * <p>The generated {@code <Name>} class provides:
+ * <h2>Equality &amp; Hashing Semantics (Mutable vs. Frozen)</h2>
+ * <ul>
+ *   <li><b>Mutable record ({@code <Name>}):</b> Intentionally inherits default
+ *       {@link Object#equals(Object)} and {@link Object#hashCode()} <b>identity semantics</b>.
+ *       Two distinct mutable instances are never equal even if their fields currently match, and
+ *       mutating a field never corrupts {@code HashMap}/{@code HashSet} buckets or triggers
+ *       recursive cycles on mutable object graphs.</li>
+ *   <li><b>Frozen snapshot ({@code freeze()} / {@code doneFrozen()}):</b> Acquires <b>value
+ *       semantics</b> — structural {@code equals()} and {@code hashCode()} across all properties
+ *       except those annotated with {@link ExcludeFromEquals}. A frozen snapshot is never equal to
+ *       a mutable instance, preserving {@code equals()} symmetry.</li>
+ * </ul>
+ *
+ * <h2>Safe {@code toString()}</h2>
+ * <p>Both mutable and frozen instances generate a cycle-safe {@code toString()} (backed by
+ * {@link ToStringSupport}) that emits {@code <Name>@<hex>[cycle]} instead of throwing
+ * {@link StackOverflowError} on cyclic graphs. Individual properties may be omitted with
+ * {@link ExcludeFromToString}.
+ *
+ * <h2>Generated Members on {@code <Name>}</h2>
  * <ul>
  *   <li>Direct mutable fields (e.g. {@code cell.solvedDepsCount++})</li>
  *   <li>Record-style getters implementing {@code I<Name>RO} (e.g. {@code cell.solvedDepsCount()})</li>
@@ -28,7 +47,6 @@ import java.lang.annotation.Target;
  *   <li>Fluent keyword construction via {@code <Name>.builder()} ({@code <Name>.Builder})</li>
  *   <li>Copy-with-modification via {@code cloneBuilder()}</li>
  *   <li>An immutable snapshot via {@code freeze()} (and {@code doneFrozen()} on {@code <Name>.Builder})</li>
- *   <li>Fail-fast {@code hashCode()} that throws {@link IllegalStateException} unless frozen via {@code freeze()}</li>
  * </ul>
  */
 @Retention(RetentionPolicy.RUNTIME)

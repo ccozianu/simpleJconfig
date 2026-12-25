@@ -20,6 +20,8 @@ import org.junit.jupiter.api.Test;
 
 import me.mywiki.configurator.Configurator;
 import me.mywiki.configurator.Derived;
+import me.mywiki.configurator.ExcludeFromEquals;
+import me.mywiki.configurator.ExcludeFromToString;
 import me.mywiki.configurator.Nullable;
 import me.mywiki.configurator.PostBuild;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToClass;
@@ -243,6 +245,24 @@ class GeneratedConfigTests {
         default int port() { return 443; }
     }
 
+    @SimpleConfig
+    public interface IExcludedFieldsConfig {
+        String id();
+
+        @ExcludeFromToString
+        String secret();
+
+        @ExcludeFromEquals
+        long fetchedAtMillis();
+    }
+
+    @SimpleConfig
+    public interface IAllExcludedConfig {
+        @ExcludeFromToString
+        @ExcludeFromEquals
+        String hidden();
+    }
+
     @Test
     void singleInterfaceDefaultsDerivedTransformsAndClone() {
         ServerConfig prod = ServerConfigImpl.builder()
@@ -452,5 +472,33 @@ class GeneratedConfigTests {
 
         assertThrows(MissingPropertyException.class, () -> SolvingContext.builder().target(null).done());
         assertThrows(IllegalArgumentException.class, () -> SolvingContext.builder().target("X").limit(-1).done());
+    }
+
+    @Test
+    void excludeFromToStringAndExcludeFromEqualsWorkOnSimpleConfig() {
+        ExcludedFieldsConfig c1 = ExcludedFieldsConfig.builder()
+                .id("svc-1")
+                .secret("s3cr3t")
+                .fetchedAtMillis(100L)
+                .done();
+        ExcludedFieldsConfig c2 = ExcludedFieldsConfig.builder()
+                .id("svc-1")
+                .secret("s3cr3t")
+                .fetchedAtMillis(999L)
+                .done();
+
+        assertEquals(c1, c2);
+        assertEquals(c1.hashCode(), c2.hashCode());
+        String s1 = c1.toString();
+        assertTrue(s1.contains("id=svc-1"), s1);
+        assertTrue(s1.contains("fetchedAtMillis=100"), s1);
+        assertFalse(s1.contains("s3cr3t"), s1);
+        assertFalse(s1.contains("secret="), s1);
+
+        AllExcludedConfig a1 = AllExcludedConfig.builder().hidden("one").done();
+        AllExcludedConfig a2 = AllExcludedConfig.builder().hidden("two").done();
+        assertEquals(a1, a2);
+        assertEquals(a1.hashCode(), a2.hashCode());
+        assertEquals("AllExcludedConfig{}", a1.toString());
     }
 }

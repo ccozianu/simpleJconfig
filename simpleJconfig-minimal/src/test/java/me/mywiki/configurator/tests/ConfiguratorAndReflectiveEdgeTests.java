@@ -15,6 +15,7 @@ import org.junit.Test;
 
 import me.mywiki.configurator.Configurator;
 import me.mywiki.configurator.ReflectiveConfigurator;
+import me.mywiki.configurator.ToStringSupport;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToClass;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToInteger;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToString;
@@ -326,6 +327,22 @@ public class ConfiguratorAndReflectiveEdgeTests {
         assertThrowsRuntime(() -> ReflectiveConfigurator.configBuilderFor(RichReflectiveConfig.class, BadBuilderSetterArity.class));
         assertThrowsRuntime(() -> ReflectiveConfigurator.configBuilderFor(RichReflectiveConfig.class, BadBuilderSetterReturn.class));
         assertThrowsRuntime(() -> ReflectiveConfigurator.configBuilderFor(BadDefaultClassConfig.class, BadDefaultClassBuilder.class).done());
+    }
+
+    @Test
+    public void testToStringSupportDetectsCyclesAndCleansUp() {
+        Object a = new Object();
+        Object b = new Object();
+        assertTrue(ToStringSupport.enter(a));
+        assertFalse(ToStringSupport.enter(a));
+        assertTrue(ToStringSupport.enter(b));
+        ToStringSupport.exit(b);
+        ToStringSupport.exit(a);
+        // After full exit, re-entering succeeds cleanly
+        assertTrue(ToStringSupport.enter(a));
+        ToStringSupport.exit(a);
+        // Calling exit with empty thread-local is a safe no-op
+        ToStringSupport.exit(b);
     }
 
     private static void assertThrowsRuntime(Runnable action) {

@@ -213,6 +213,43 @@ visited.add(frozen);                     // value-based hashCode() & symmetric e
 // 6. Cycle-safe toString() out of the box (plus @ExcludeFromToString / @ExcludeFromEquals for back-edges)
 ```
 
+### Attaching Methods with `@InstanceMethod` (Explicit `self`)
+
+Need helper logic with direct, cast-free access to mutable fields (or want to override `toString`/`equals`/`hashCode` on the generated class without editing generated files)? Annotate a `static` (non-`private`) method whose first parameter is the generated concrete class:
+
+```java
+@SimpleRecord
+public interface ICellRO {
+    String name();
+    default int solvedDepsCount() { return 0; }
+
+    @InstanceMethod
+    static void solvedDependency(Cell self, Cell dep) {
+        self.solvedDepsCount++; // direct mutable field access, zero casts
+    }
+
+    @InstanceMethod
+    static String toString(Cell self) {
+        return self.name + "(" + self.solvedDepsCount + ")";
+    }
+}
+```
+
+The processor emits forwarding instance methods directly on `Cell`:
+
+```java
+public void solvedDependency(Cell dep) {
+    ICellRO.solvedDependency(this, dep);
+}
+
+@java.lang.Override
+public java.lang.String toString() {
+    return ICellRO.toString(this);
+}
+```
+
+Generic interfaces repeat their type parameters as leading method type parameters (any trailing method type parameters are preserved on the generated instance method). Frozen `_Frozen` snapshots are a separate immutable type and retain their generated value-based `toString`/`equals`/`hashCode`. (If a method should work across *both* mutable and frozen `ICellRO` instances without coupling the interface to `Cell`, use a plain Java `default` method.)
+
 ### Algebraic Sum Types with Sealed Interfaces (Java 21+)
 
 Combine `sealed interface` with `@SimpleRecord` / `@SimpleConfig` on `non-sealed` `I*RO` variants for exhaustive `switch` pattern matching across both mutable and frozen instances:

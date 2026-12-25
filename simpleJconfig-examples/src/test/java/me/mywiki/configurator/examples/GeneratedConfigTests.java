@@ -22,6 +22,7 @@ import me.mywiki.configurator.Configurator;
 import me.mywiki.configurator.Derived;
 import me.mywiki.configurator.ExcludeFromEquals;
 import me.mywiki.configurator.ExcludeFromToString;
+import me.mywiki.configurator.InstanceMethod;
 import me.mywiki.configurator.Nullable;
 import me.mywiki.configurator.PostBuild;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToClass;
@@ -500,5 +501,22 @@ class GeneratedConfigTests {
         assertEquals(a1, a2);
         assertEquals(a1.hashCode(), a2.hashCode());
         assertEquals("AllExcludedConfig{}", a1.toString());
+    }
+
+    @SimpleConfig
+    public interface IServiceUrlRO {
+        String host();
+        default int port() { return 443; }
+
+        @InstanceMethod
+        static String render(ServiceUrl self, String path) {
+            return "https://" + self.host() + ":" + self.port() + path;
+        }
+    }
+
+    @Test
+    void instanceMethodForwardsOnSimpleConfig() {
+        ServiceUrl url = ServiceUrl.builder().host("api.example.org").done();
+        assertEquals("https://api.example.org:443/v1/health", url.render("/v1/health"));
     }
 }

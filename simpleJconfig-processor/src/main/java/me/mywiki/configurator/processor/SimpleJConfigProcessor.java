@@ -27,6 +27,7 @@ import javax.lang.model.util.Elements;
 import javax.tools.Diagnostic;
 import javax.tools.JavaFileObject;
 
+import me.mywiki.configurator.InstanceMethod;
 import me.mywiki.configurator.PostBuild;
 import me.mywiki.configurator.SimpleConfig;
 import me.mywiki.configurator.SimpleRecord;
@@ -87,10 +88,16 @@ public final class SimpleJConfigProcessor extends AbstractProcessor {
         }
 
         Map<TypeElement, List<ExecutableElement>> roundPostBuildIndex = new LinkedHashMap<>();
+        Map<TypeElement, List<ExecutableElement>> roundInstanceMethodIndex = new LinkedHashMap<>();
         if (!finalRound) {
             for (Element pb : roundEnv.getElementsAnnotatedWith(PostBuild.class)) {
                 if (pb instanceof ExecutableElement method && pb.getEnclosingElement() instanceof TypeElement owner) {
                     roundPostBuildIndex.computeIfAbsent(owner, k -> new ArrayList<>()).add(method);
+                }
+            }
+            for (Element im : roundEnv.getElementsAnnotatedWith(InstanceMethod.class)) {
+                if (im instanceof ExecutableElement method && im.getEnclosingElement() instanceof TypeElement owner) {
+                    roundInstanceMethodIndex.computeIfAbsent(owner, k -> new ArrayList<>()).add(method);
                 }
             }
         }
@@ -156,7 +163,12 @@ public final class SimpleJConfigProcessor extends AbstractProcessor {
         }
 
         for (Map.Entry<TypeElement, List<TargetEntry>> unitEntry : byTopLevel.entrySet()) {
-            processTopLevelUnit(unitEntry.getKey(), unitEntry.getValue(), roundPostBuildIndex, finalRound);
+            processTopLevelUnit(
+                    unitEntry.getKey(),
+                    unitEntry.getValue(),
+                    roundPostBuildIndex,
+                    roundInstanceMethodIndex,
+                    finalRound);
         }
 
         return !finalRound;
@@ -166,6 +178,7 @@ public final class SimpleJConfigProcessor extends AbstractProcessor {
             TypeElement topLevel,
             List<TargetEntry> entries,
             Map<TypeElement, List<ExecutableElement>> roundPostBuildIndex,
+            Map<TypeElement, List<ExecutableElement>> roundInstanceMethodIndex,
             boolean finalRound) {
         ProcessorSupport.ShadowPlacement rootPlacement = entries.get(0).placement();
         String shadowRootFqcn = rootPlacement.shadowRootFqcn();
@@ -202,6 +215,7 @@ public final class SimpleJConfigProcessor extends AbstractProcessor {
                         entry.placement(),
                         intraSymbols,
                         roundPostBuildIndex,
+                        roundInstanceMethodIndex,
                         isEcj,
                         unitEcjChecks,
                         finalRound);
@@ -217,6 +231,7 @@ public final class SimpleJConfigProcessor extends AbstractProcessor {
                         entry.placement(),
                         intraSymbols,
                         roundPostBuildIndex,
+                        roundInstanceMethodIndex,
                         isEcj,
                         unitEcjChecks,
                         finalRound);

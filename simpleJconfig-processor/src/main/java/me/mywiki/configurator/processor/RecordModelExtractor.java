@@ -91,6 +91,7 @@ final class RecordModelExtractor {
             ProcessorSupport.ShadowPlacement placement,
             ProcessorSupport.IntraUnitSymbols intraSymbols,
             Map<TypeElement, List<ExecutableElement>> roundPostBuildIndex,
+            Map<TypeElement, List<ExecutableElement>> roundInstanceMethodIndex,
             boolean isEcj,
             List<ProcessorSupport.PendingEcjHookCheck> pendingEcjChecks,
             boolean finalRound) {
@@ -198,6 +199,8 @@ final class RecordModelExtractor {
 
         List<ExecutableElement> instanceMethods = support.collectInterfaceMethods(roElement);
         List<ExecutableElement> postBuildCandidates = support.collectPostBuildMethods(roElement, roundPostBuildIndex);
+        List<ExecutableElement> instanceMethodCandidates =
+                support.collectInstanceMethods(roElement, roundInstanceMethodIndex);
 
         boolean hasErrors = false;
         boolean declaresCloneBuilder = false;
@@ -225,6 +228,28 @@ final class RecordModelExtractor {
             hasErrors = true;
         }
 
+        String expectedClassDisplay = recordSimpleName + ProcessorSupport.formatTypeArgs(typeParams);
+        List<ProcessorSupport.ValidatedInstanceMethod> validatedInstanceMethods = new ArrayList<>();
+        Set<ExecutableElement> seenInstanceMethodElements = new LinkedHashSet<>();
+        ModelExtractor.Status instanceMethodStatus = support.validateInstanceMethods(
+                roElement,
+                instanceMethodCandidates,
+                seenInstanceMethodElements,
+                validatedInstanceMethods,
+                expectedClassDisplay,
+                generatedFqcn,
+                recordSimpleName,
+                typeParams,
+                intraSymbols,
+                isEcj,
+                finalRound);
+        if (instanceMethodStatus == ModelExtractor.Status.DEFERRED) {
+            return ExtractionResult.deferred();
+        }
+        if (instanceMethodStatus == ModelExtractor.Status.ERROR) {
+            hasErrors = true;
+        }
+
         Set<String> existingSingleArgMethodSigs = new LinkedHashSet<>();
         for (ExecutableElement method : instanceMethods) {
             if (method.getParameters().size() == 1) {
@@ -236,7 +261,9 @@ final class RecordModelExtractor {
         Set<String> usedSetterNames = new LinkedHashSet<>();
 
         for (ExecutableElement method : instanceMethods) {
-            if (seenPostBuildElements.contains(method) || support.isObjectContractMethod(method)) {
+            if (seenPostBuildElements.contains(method)
+                    || seenInstanceMethodElements.contains(method)
+                    || support.isObjectContractMethod(method)) {
                 continue;
             }
 
@@ -375,7 +402,7 @@ final class RecordModelExtractor {
                 continue;
             }
             String erasedPropName = support.containsErrorType(propType)
-                    ? eraseSourceType(typeSource)
+                    ? ProcessorSupport.eraseSourceType(typeSource)
                     : types.erasure(propType).toString();
             String setterSig = setterName + "(" + erasedPropName + ")";
             if (existingSingleArgMethodSigs.contains(setterSig)) {
@@ -429,6 +456,39 @@ final class RecordModelExtractor {
                     trRes.transformerNeedsCast()));
         }
 
+        if (!validatedInstanceMethods.isEmpty()) {
+            Map<String, String> existingMemberSigs = new LinkedHashMap<>();
+            for (RecordModel.PropertyModel p : properties.values()) {
+                existingMemberSigs.put(p.name() + "()", "property getter '" + p.name() + "()'");
+                String erasedProp = support.containsErrorType(p.type())
+                        ? ProcessorSupport.eraseSourceType(p.typeSource())
+                        : types.erasure(p.type()).toString();
+                String setterSig = p.setterName() + "(" + erasedProp + ")";
+                existingMemberSigs.put(setterSig, "generated setter '" + p.setterName() + "(" + p.typeSource() + ")'");
+            }
+            if (!properties.containsKey("builder")) {
+                existingMemberSigs.put("builder()", "static factory 'builder()'");
+            }
+            if (!properties.containsKey("create")) {
+                existingMemberSigs.put("create()", "static factory 'create()'");
+            }
+            String erasedRoName = erasedRoType.toString();
+            if (!hasFromCollisionOnRecord) {
+                existingMemberSigs.put("from(" + erasedRoName + ")", "static factory 'from(" + roQualifiedName + ")'");
+            }
+            if (!hasCopyOfCollision) {
+                existingMemberSigs.put("copyOf(" + erasedRoName + ")", "static factory 'copyOf(" + roQualifiedName + ")'");
+            }
+            if (!hasFreezeOfCollision) {
+                existingMemberSigs.put("freezeOf(" + erasedRoName + ")", "static factory 'freezeOf(" + roQualifiedName + ")'");
+            }
+            existingMemberSigs.put("cloneBuilder()", "generated method 'cloneBuilder()'");
+            existingMemberSigs.put("freeze()", "generated method 'freeze()'");
+            if (!support.validateInstanceMethodCollisions(validatedInstanceMethods, existingMemberSigs)) {
+                hasErrors = true;
+            }
+        }
+
         if (hasErrors) {
             return ExtractionResult.error();
         }
@@ -450,23 +510,8 @@ final class RecordModelExtractor {
                 typeParams,
                 new ArrayList<>(properties.values()),
                 postBuildHooks,
+                ProcessorSupport.unwrapInstanceMethods(validatedInstanceMethods),
                 roElement));
-    }
-
-    private static String eraseSourceType(String typeSource) {
-        StringBuilder sb = new StringBuilder(typeSource.length());
-        int depth = 0;
-        for (int i = 0; i < typeSource.length(); i++) {
-            char c = typeSource.charAt(i);
-            if (c == '<') {
-                depth++;
-            } else if (c == '>') {
-                depth--;
-            } else if (depth == 0) {
-                sb.append(c);
-            }
-        }
-        return sb.toString();
     }
 
     private static RecordModel.FreezeCopyKind determineFreezeCopyKind(

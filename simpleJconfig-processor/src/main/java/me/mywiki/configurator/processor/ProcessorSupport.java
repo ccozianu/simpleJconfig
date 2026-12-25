@@ -53,6 +53,7 @@ final class ProcessorSupport {
     static final String EXCLUDE_FROM_EQUALS_FQCN = ExcludeFromEquals.class.getCanonicalName();
     static final String DEFAULTS_TO_STRING_FQCN = ReflectiveConfigurator.DefaultsToString.class.getCanonicalName();
     static final String DEFAULTS_TO_INTEGER_FQCN = ReflectiveConfigurator.DefaultsToInteger.class.getCanonicalName();
+    static final String DEFAULTS_TO_BOOLEAN_FQCN = ReflectiveConfigurator.DefaultsToBoolean.class.getCanonicalName();
     static final String DEFAULTS_TO_CLASS_FQCN = ReflectiveConfigurator.DefaultsToClass.class.getCanonicalName();
     static final String TRANSFORM_BY_FQCN = ReflectiveConfigurator.TransformBy.class.getCanonicalName();
 
@@ -411,6 +412,7 @@ final class ProcessorSupport {
     final TypeElement objectType;
     final TypeElement stringType;
     final TypeElement integerType;
+    final TypeElement booleanType;
     final TypeElement functionType;
 
     IntraUnitSymbols createIntraUnitSymbols(String packageName) {
@@ -479,6 +481,7 @@ final class ProcessorSupport {
         this.objectType = elements.getTypeElement("java.lang.Object");
         this.stringType = elements.getTypeElement("java.lang.String");
         this.integerType = elements.getTypeElement("java.lang.Integer");
+        this.booleanType = elements.getTypeElement("java.lang.Boolean");
         this.functionType = elements.getTypeElement("java.util.function.Function");
     }
 
@@ -544,9 +547,13 @@ final class ProcessorSupport {
             boolean finalRound) {
         AnnotationMirror defStr = findAnnotation(method, DEFAULTS_TO_STRING_FQCN);
         AnnotationMirror defInt = findAnnotation(method, DEFAULTS_TO_INTEGER_FQCN);
+        AnnotationMirror defBool = findAnnotation(method, DEFAULTS_TO_BOOLEAN_FQCN);
         AnnotationMirror defCls = findAnnotation(method, DEFAULTS_TO_CLASS_FQCN);
 
-        int annDefCount = (defStr != null ? 1 : 0) + (defInt != null ? 1 : 0) + (defCls != null ? 1 : 0);
+        int annDefCount = (defStr != null ? 1 : 0)
+                + (defInt != null ? 1 : 0)
+                + (defBool != null ? 1 : 0)
+                + (defCls != null ? 1 : 0);
         if (annDefCount > 1) {
             error(method, "Property '" + propName + "': at most one @DefaultsTo* annotation is allowed");
             return DefaultResolution.error();
@@ -577,6 +584,16 @@ final class ProcessorSupport {
             return DefaultResolution.ok(
                     ConfigModel.DefaultKind.INTEGER,
                     String.valueOf(getIntAttribute(defInt, "val")),
+                    false);
+        }
+        if (defBool != null) {
+            if (propType.getKind() != TypeKind.BOOLEAN && !types.isSameType(propType, booleanType.asType())) {
+                error(method, "Property '" + propName + "': @DefaultsToBoolean requires boolean or Boolean getter, got " + formatType(propType));
+                return DefaultResolution.error();
+            }
+            return DefaultResolution.ok(
+                    ConfigModel.DefaultKind.BOOLEAN,
+                    String.valueOf(getBooleanAttribute(defBool, "val")),
                     false);
         }
         if (defCls != null) {
@@ -1251,6 +1268,11 @@ final class ProcessorSupport {
     int getIntAttribute(AnnotationMirror mirror, String name) {
         AnnotationValue av = findAttributeValue(mirror, name);
         return (av != null && av.getValue() instanceof Integer i) ? i : 0;
+    }
+
+    boolean getBooleanAttribute(AnnotationMirror mirror, String name) {
+        AnnotationValue av = findAttributeValue(mirror, name);
+        return av != null && av.getValue() instanceof Boolean b && b;
     }
 
     boolean isVoidType(TypeMirror mirror) {
@@ -1948,6 +1970,9 @@ final class ProcessorSupport {
         }
         if (findAnnotation(method, DEFAULTS_TO_INTEGER_FQCN) != null) {
             return "@DefaultsToInteger";
+        }
+        if (findAnnotation(method, DEFAULTS_TO_BOOLEAN_FQCN) != null) {
+            return "@DefaultsToBoolean";
         }
         if (findAnnotation(method, DEFAULTS_TO_CLASS_FQCN) != null) {
             return "@DefaultsToClass";

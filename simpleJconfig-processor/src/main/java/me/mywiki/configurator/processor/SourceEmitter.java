@@ -237,7 +237,9 @@ final class SourceEmitter {
 
         sb.append(mInd).append("void _prepareForBuild() {\n");
         for (ConfigModel.PropertyModel p : model.properties) {
-            if (p.defaultKind() == ConfigModel.DefaultKind.STRING || p.defaultKind() == ConfigModel.DefaultKind.INTEGER) {
+            if (p.defaultKind() == ConfigModel.DefaultKind.STRING
+                    || p.defaultKind() == ConfigModel.DefaultKind.INTEGER
+                    || p.defaultKind() == ConfigModel.DefaultKind.BOOLEAN) {
                 sb.append(mInd).append("    if (!this._s_").append(p.name()).append(") {\n");
                 sb.append(mInd).append("        this._f_").append(p.name()).append(" = ").append(p.defaultLiteral()).append(";\n");
                 sb.append(mInd).append("        this._s_").append(p.name()).append(" = true;\n");
@@ -452,7 +454,7 @@ final class SourceEmitter {
     private static String nonDefaultValueExpr(ConfigModel.PropertyModel p) {
         return switch (p.defaultKind()) {
             case NONE -> "_b._f_" + p.name();
-            case STRING, INTEGER -> "_b._s_" + p.name() + " ? _b._f_" + p.name() + " : " + p.defaultLiteral();
+            case STRING, INTEGER, BOOLEAN -> "_b._s_" + p.name() + " ? _b._f_" + p.name() + " : " + p.defaultLiteral();
             case CLASS -> "_b._s_" + p.name() + " ? _b._f_" + p.name() + " : new "
                     + p.defaultLiteral() + (p.defaultClassGeneric() ? "<>()" : "()");
             case DEFAULT_METHOD -> throw new AssertionError();

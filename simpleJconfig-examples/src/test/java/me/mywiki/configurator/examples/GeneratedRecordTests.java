@@ -27,6 +27,7 @@ import me.mywiki.configurator.ExcludeFromToString;
 import me.mywiki.configurator.InstanceMethod;
 import me.mywiki.configurator.Nullable;
 import me.mywiki.configurator.PostBuild;
+import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToBoolean;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToClass;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToInteger;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToString;
@@ -401,6 +402,8 @@ class GeneratedRecordTests {
     public interface ITaskNodeRO {
         String id();
         default int remainingDeps() { return 0; }
+        @DefaultsToBoolean(val = false) boolean doneFlag();
+        @DefaultsToBoolean(val = true) Boolean active();
 
         @InstanceMethod
         static void resolveOne(TaskNode self, TaskNode dep) {
@@ -419,7 +422,11 @@ class GeneratedRecordTests {
     @Test
     void instanceMethodsMutateAndOverrideToStringOnSimpleRecord() {
         TaskNode dep = TaskNode.builder().id("dep").done();
-        TaskNode node = TaskNode.builder().id("main").remainingDeps(2).done();
+        assertTrue(!dep.doneFlag());
+        assertEquals(Boolean.TRUE, dep.active());
+        TaskNode node = TaskNode.builder().id("main").remainingDeps(2).doneFlag(true).active(Boolean.FALSE).done();
+        assertTrue(node.doneFlag());
+        assertEquals(Boolean.FALSE, node.active());
         node.resolveOne(dep);
         assertEquals("TaskNode<main:1>", node.toString());
         node.resolveOne(dep);

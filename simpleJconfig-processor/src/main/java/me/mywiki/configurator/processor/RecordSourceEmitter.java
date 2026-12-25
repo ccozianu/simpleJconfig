@@ -316,7 +316,9 @@ final class RecordSourceEmitter {
 
         sb.append(mInd).append("void _prepareForBuild() {\n");
         for (RecordModel.PropertyModel p : model.properties) {
-            if (p.defaultKind() == ConfigModel.DefaultKind.STRING || p.defaultKind() == ConfigModel.DefaultKind.INTEGER) {
+            if (p.defaultKind() == ConfigModel.DefaultKind.STRING
+                    || p.defaultKind() == ConfigModel.DefaultKind.INTEGER
+                    || p.defaultKind() == ConfigModel.DefaultKind.BOOLEAN) {
                 sb.append(mInd).append("    if (!this._s_").append(p.name()).append(") {\n");
                 sb.append(mInd).append("        this._f_").append(p.name()).append(" = ").append(p.defaultLiteral()).append(";\n");
                 sb.append(mInd).append("        this._s_").append(p.name()).append(" = true;\n");

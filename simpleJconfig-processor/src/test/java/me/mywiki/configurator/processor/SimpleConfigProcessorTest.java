@@ -120,6 +120,40 @@ class SimpleConfigProcessorTest {
         }
 
         @Test
+        void supportsAndValidatesDefaultsToBoolean() throws IOException {
+            CompileResult bad = compile("test.BadDefaultBool", """
+                    package test;
+                    import me.mywiki.configurator.SimpleConfig;
+                    import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToBoolean;
+                    @SimpleConfig
+                    public interface BadDefaultBool {
+                        @DefaultsToBoolean(val = true)
+                        String enabled();
+                    }
+                    """);
+            assertFalse(bad.success());
+            assertTrue(bad.hasErrorContaining("@DefaultsToBoolean requires boolean or Boolean getter"),
+                    () -> "Errors: " + bad.errorMessages());
+
+            CompileResult okPaired = compile("test.BoolPairedCfg", """
+                    package test;
+                    import me.mywiki.configurator.SimpleConfig;
+                    import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToBoolean;
+                    @SimpleConfig(builder = BoolPairedCfg.Builder.class)
+                    public interface BoolPairedCfg {
+                        @DefaultsToBoolean(val = true) boolean enabled();
+                        @DefaultsToBoolean(val = false) Boolean verbose();
+                        interface Builder {
+                            Builder enabled(boolean v);
+                            Builder verbose(Boolean v);
+                            BoolPairedCfg done();
+                        }
+                    }
+                    """);
+            assertTrue(okPaired.success(), () -> "Errors: " + okPaired.errorMessages());
+        }
+
+        @Test
         void rejectsMultipleDefaultAnnotations() throws IOException {
             CompileResult res = compile("test.MultipleDefaults", """
                     package test;

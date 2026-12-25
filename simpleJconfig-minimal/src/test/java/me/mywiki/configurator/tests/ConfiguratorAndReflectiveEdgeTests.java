@@ -15,6 +15,7 @@ import org.junit.Test;
 
 import me.mywiki.configurator.Configurator;
 import me.mywiki.configurator.ReflectiveConfigurator;
+import me.mywiki.configurator.ToStringSupport;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToClass;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToInteger;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToString;
@@ -38,6 +39,41 @@ public class ConfiguratorAndReflectiveEdgeTests {
         PublicFastConfig done();
     }
 
+    // 1b. I<Name>RO convention on @SimpleConfig resolved by Configurator to <Name> without Outer_ or Impl
+    @SimpleConfig(builder = FastConventionBuilder.class)
+    public interface IFastConventionRO {
+        String title();
+    }
+
+    public interface FastConventionBuilder {
+        FastConventionBuilder title(String v);
+        IFastConventionRO done();
+    }
+
+    // 1c. Explicit @SimpleConfig(name = ...) resolved by Configurator
+    @SimpleConfig(name = "ExplicitCustomFast", builder = ExplicitFastBuilder.class)
+    public interface AnyConfigName {
+        String code();
+    }
+
+    public interface ExplicitFastBuilder {
+        ExplicitFastBuilder code(String v);
+        AnyConfigName done();
+    }
+
+    // 1d. Doubly-nested @SimpleConfig resolved by Configurator to Sjc...$SjcNestedGroup$DeepFast
+    public static final class NestedGroup {
+        @SimpleConfig(builder = DeepFastBuilder.class)
+        public interface IDeepFast {
+            int depth();
+        }
+
+        public interface DeepFastBuilder {
+            DeepFastBuilder depth(int v);
+            IDeepFast done();
+        }
+    }
+
     // 2. Package-private @SimpleConfig paired with a simulated *Impl class to test Configurator non-public path
     @SimpleConfig(builder = PkgFastBuilder.class)
     interface PkgFastConfig {
@@ -47,6 +83,17 @@ public class ConfiguratorAndReflectiveEdgeTests {
     interface PkgFastBuilder {
         PkgFastBuilder count(int v);
         PkgFastConfig done();
+    }
+
+    // 2b. Public @SimpleConfig paired with a package-private builder interface (exercises return-type visibility check)
+    @SimpleConfig(builder = PkgOnlyBuilderForPublicCfg.class)
+    public interface IPublicCfgPkgBuilderRO {
+        int port();
+    }
+
+    interface PkgOnlyBuilderForPublicCfg {
+        PkgOnlyBuilderForPublicCfg port(int v);
+        IPublicCfgPkgBuilderRO done();
     }
 
     // 3. @SimpleConfig whose *Impl class does not exist (falls back cleanly to ReflectiveConfigurator)
@@ -172,6 +219,27 @@ public class ConfiguratorAndReflectiveEdgeTests {
                 .done();
         assertEquals("fast", cfg.name());
 
+        IFastConventionRO conv = Configurator.configBuilderFor(IFastConventionRO.class, FastConventionBuilder.class)
+                .title("conv")
+                .done();
+        assertEquals("conv", conv.title());
+
+        AnyConfigName explicit = Configurator.configBuilderFor(AnyConfigName.class, ExplicitFastBuilder.class)
+                .code("c1")
+                .done();
+        assertEquals("c1", explicit.code());
+
+        ITopFastRO topFast = Configurator.configBuilderFor(ITopFastRO.class, ITopFastRO.Builder.class)
+                .label("top")
+                .done();
+        assertEquals("top", topFast.label());
+
+        NestedGroup.IDeepFast deepFast = Configurator.configBuilderFor(
+                NestedGroup.IDeepFast.class, NestedGroup.DeepFastBuilder.class)
+                .depth(3)
+                .done();
+        assertEquals(3, deepFast.depth());
+
         try {
             Configurator.configBuilderFor(PublicFastConfig.class, UnrelatedBuilder.class);
             fail("Expected IllegalArgumentException for mismatched builder interface");
@@ -186,6 +254,12 @@ public class ConfiguratorAndReflectiveEdgeTests {
                 .count(42)
                 .done();
         assertEquals(42, cfg.count());
+
+        IPublicCfgPkgBuilderRO mixedVis = Configurator.configBuilderFor(
+                IPublicCfgPkgBuilderRO.class, PkgOnlyBuilderForPublicCfg.class)
+                .port(8080)
+                .done();
+        assertEquals(8080, mixedVis.port());
     }
 
     @Test
@@ -253,6 +327,22 @@ public class ConfiguratorAndReflectiveEdgeTests {
         assertThrowsRuntime(() -> ReflectiveConfigurator.configBuilderFor(RichReflectiveConfig.class, BadBuilderSetterArity.class));
         assertThrowsRuntime(() -> ReflectiveConfigurator.configBuilderFor(RichReflectiveConfig.class, BadBuilderSetterReturn.class));
         assertThrowsRuntime(() -> ReflectiveConfigurator.configBuilderFor(BadDefaultClassConfig.class, BadDefaultClassBuilder.class).done());
+    }
+
+    @Test
+    public void testToStringSupportDetectsCyclesAndCleansUp() {
+        Object a = new Object();
+        Object b = new Object();
+        assertTrue(ToStringSupport.enter(a));
+        assertFalse(ToStringSupport.enter(a));
+        assertTrue(ToStringSupport.enter(b));
+        ToStringSupport.exit(b);
+        ToStringSupport.exit(a);
+        // After full exit, re-entering succeeds cleanly
+        assertTrue(ToStringSupport.enter(a));
+        ToStringSupport.exit(a);
+        // Calling exit with empty thread-local is a safe no-op
+        ToStringSupport.exit(b);
     }
 
     private static void assertThrowsRuntime(Runnable action) {

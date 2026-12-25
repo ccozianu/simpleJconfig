@@ -1,5 +1,7 @@
 package me.mywiki.configurator.examples;
 
+import static me.mywiki.configurator.examples.SjcGeneratedConfigTests.*;
+import static me.mywiki.configurator.examples.SjcITopEndpointRO.*;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -18,6 +20,10 @@ import org.junit.jupiter.api.Test;
 
 import me.mywiki.configurator.Configurator;
 import me.mywiki.configurator.Derived;
+import me.mywiki.configurator.ExcludeFromEquals;
+import me.mywiki.configurator.ExcludeFromToString;
+import me.mywiki.configurator.Nullable;
+import me.mywiki.configurator.PostBuild;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToClass;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToInteger;
 import me.mywiki.configurator.ReflectiveConfigurator.DefaultsToString;
@@ -73,7 +79,7 @@ class GeneratedConfigTests {
             return prefix + ":" + host();
         }
 
-        GeneratedConfigTests_ServerConfigBuilder cloneBuilder();
+        ServerConfigImpl.Builder cloneBuilder();
     }
 
     // 2. Paired-interface mode with @DefaultsToString / @DefaultsToInteger / @DefaultsToClass
@@ -116,16 +122,16 @@ class GeneratedConfigTests {
         }
     }
 
-    // 4. Generic @SimpleConfig interface
-    @SimpleConfig(builderName = "LabeledPairBuilder")
-    public interface LabeledPair<A, B> {
+    // 4. Generic @SimpleConfig interface with custom nested builderName
+    @SimpleConfig(builderName = "PairBuilder")
+    public interface ILabeledPair<A, B> {
         String label();
 
         A first();
 
         B second();
 
-        LabeledPairBuilder<A, B> cloneBuilder();
+        LabeledPair.PairBuilder<A, B> cloneBuilder();
     }
 
     // 5. Interface inheritance
@@ -136,14 +142,14 @@ class GeneratedConfigTests {
         int retries();
     }
 
-    @SimpleConfig(builderName = "ServiceConfigBuilder")
-    public interface ServiceConfig extends BaseConfig {
+    @SimpleConfig
+    public interface IServiceConfig extends BaseConfig {
         String serviceName();
     }
 
     // 6. Arrays, floating point, and tricky property names (source, builder, value, missing, o, other)
-    @SimpleConfig(builderName = "TrickyConfigBuilder")
-    public interface TrickyConfig {
+    @SimpleConfig
+    public interface ITrickyConfig {
         String source();
 
         String builder();
@@ -159,9 +165,9 @@ class GeneratedConfigTests {
         String[][] matrix();
     }
 
-    // 7. Reverse-order default method dependencies + generic @DefaultsToClass + self-referential `from` property
-    @SimpleConfig(builderName = "ReverseDefaultConfigBuilder")
-    public interface ReverseDefaultConfig {
+    // 7. Reverse-order default method dependencies + generic @DefaultsToClass
+    @SimpleConfig
+    public interface IReverseDefaultConfig {
         default String endpoint() {
             return host() + ":" + port();
         }
@@ -177,8 +183,8 @@ class GeneratedConfigTests {
     }
 
     // 8. Cyclic default method detection
-    @SimpleConfig(builderName = "CyclicDefaultConfigBuilder")
-    public interface CyclicDefaultConfig {
+    @SimpleConfig
+    public interface ICyclicDefaultConfig {
         default String a() {
             return b();
         }
@@ -189,20 +195,77 @@ class GeneratedConfigTests {
     }
 
     // 9. Self-referential property named `from` (must not collide with static from(Config))
-    @SimpleConfig(builderName = "SelfFromConfigBuilder")
-    public interface SelfFromConfig {
+    @SimpleConfig
+    public interface ISelfFromConfig {
         String name();
 
-        default SelfFromConfig from() {
+        default ISelfFromConfig from() {
             return null;
         }
 
-        SelfFromConfigBuilder cloneBuilder();
+        SelfFromConfig.Builder cloneBuilder();
+    }
+
+    // 10. Unified I<Name>RO / I<Name> convention: generates SolvingContext with SolvingContext.builder()
+    @SimpleConfig
+    public interface ISolvingContextRO {
+        @DefaultsToClass(val = ArrayList.class)
+        List<String> steps();
+
+        String target();
+
+        @Nullable
+        String hint();
+
+        int limit();
+
+        @Derived
+        default String label() {
+            return target() + ":" + limit();
+        }
+
+        @PostBuild
+        static void init(SolvingContext.Builder b) {
+            if (!b.isLimitSet()) {
+                b.limit(50);
+            }
+        }
+
+        @PostBuild
+        default void validate() {
+            if (limit() <= 0) {
+                throw new IllegalArgumentException("limit must be positive");
+            }
+        }
+    }
+
+    @SimpleConfig
+    public interface IEndpoint {
+        String host();
+        default int port() { return 443; }
+    }
+
+    @SimpleConfig
+    public interface IExcludedFieldsConfig {
+        String id();
+
+        @ExcludeFromToString
+        String secret();
+
+        @ExcludeFromEquals
+        long fetchedAtMillis();
+    }
+
+    @SimpleConfig
+    public interface IAllExcludedConfig {
+        @ExcludeFromToString
+        @ExcludeFromEquals
+        String hidden();
     }
 
     @Test
     void singleInterfaceDefaultsDerivedTransformsAndClone() {
-        ServerConfig prod = GeneratedConfigTests_ServerConfigBuilder.create()
+        ServerConfig prod = ServerConfigImpl.builder()
                 .host("api.example.com")
                 .region("  us-west  ")
                 .tag("v1")
@@ -255,7 +318,7 @@ class GeneratedConfigTests {
         assertTrue(c1.extra().isEmpty());
 
         // @DefaultsToClass creates a fresh instance per done()
-        DbConfig c2 = GeneratedConfigTests_DbConfigImpl.builder().username("alice").done();
+        DbConfig c2 = DbConfigImpl.builder().username("alice").done();
         assertNotSame(c1.extra(), c2.extra());
         assertEquals(c1, c2);
         assertEquals(c1.hashCode(), c2.hashCode());
@@ -277,7 +340,7 @@ class GeneratedConfigTests {
     @Test
     void missingRequiredPropertiesListsAllMissingNames() {
         MissingPropertyException ex = assertThrows(MissingPropertyException.class,
-                () -> GeneratedConfigTests_ServerConfigBuilder.create().done());
+                () -> ServerConfigImpl.builder().done());
         assertTrue(ex.getMessage().contains("host"), ex.getMessage());
         assertTrue(ex.getMessage().contains("region"), ex.getMessage());
         assertTrue(ex.getMessage().contains("tag"), ex.getMessage());
@@ -285,8 +348,8 @@ class GeneratedConfigTests {
     }
 
     @Test
-    void genericInterfaceWithCustomBuilderName() {
-        LabeledPair<String, List<Integer>> p1 = LabeledPairBuilder.<String, List<Integer>>create()
+    void genericInterfaceWithCustomNestedBuilderName() {
+        LabeledPair<String, List<Integer>> p1 = LabeledPair.<String, List<Integer>>create()
                 .label("scores")
                 .first("alice")
                 .second(new ArrayList<>(List.of(10, 20)))
@@ -305,7 +368,7 @@ class GeneratedConfigTests {
 
     @Test
     void interfaceInheritanceIncludesSuperinterfaceProperties() {
-        ServiceConfig svc = ServiceConfigBuilder.create()
+        ServiceConfig svc = ServiceConfig.builder()
                 .env("prod")
                 .serviceName("billing")
                 .done();
@@ -313,14 +376,14 @@ class GeneratedConfigTests {
         assertEquals(3, svc.retries());
         assertEquals("billing", svc.serviceName());
 
-        ServiceConfig custom = ServiceConfigBuilder.from(svc).retries(10).done();
+        ServiceConfig custom = ServiceConfig.Builder.from(svc).retries(10).done();
         assertEquals(10, custom.retries());
         assertEquals("prod", custom.env());
     }
 
     @Test
     void arraysFloatsAndTrickyPropertyNamesWorkCleanly() {
-        TrickyConfig a = TrickyConfigBuilder.create()
+        TrickyConfig a = TrickyConfig.create()
                 .source("s")
                 .builder("b")
                 .value(7)
@@ -330,7 +393,7 @@ class GeneratedConfigTests {
                 .matrix(new String[][] {{"a", "b"}, {"c"}})
                 .done();
 
-        TrickyConfig b = TrickyConfigBuilder.create()
+        TrickyConfig b = TrickyConfig.create()
                 .source("s")
                 .builder("b")
                 .value(7)
@@ -349,15 +412,14 @@ class GeneratedConfigTests {
 
     @Test
     void reverseOrderDefaultsAndGenericDefaultsToClassWorkWithoutThisEscape() {
-        ReverseDefaultConfig cfg = ReverseDefaultConfigBuilder.create()
+        ReverseDefaultConfig cfg = ReverseDefaultConfig.builder()
                 .host("db.local")
                 .done();
         assertEquals("db.local:9090", cfg.endpoint());
         assertEquals(9090, cfg.port());
         assertTrue(cfg.tags().isEmpty());
 
-        // Overriding port changes endpoint default cleanly
-        ReverseDefaultConfig customPort = ReverseDefaultConfigBuilder.create()
+        ReverseDefaultConfig customPort = ReverseDefaultConfig.builder()
                 .host("db.local")
                 .port(5432)
                 .done();
@@ -367,18 +429,76 @@ class GeneratedConfigTests {
     @Test
     void cyclicDefaultMethodsThrowClearIllegalStateException() {
         IllegalStateException ex = assertThrows(IllegalStateException.class,
-                () -> CyclicDefaultConfigBuilder.create().done());
+                () -> CyclicDefaultConfig.builder().done());
         assertTrue(ex.getMessage().contains("Cyclic default method dependency"), ex.getMessage());
     }
 
     @Test
     void selfReferentialFromPropertyDoesNotCollideWithClone() {
-        SelfFromConfig root = SelfFromConfigBuilder.create().name("root").done();
-        SelfFromConfig child = SelfFromConfigBuilder.create().name("child").from(root).done();
+        SelfFromConfig root = SelfFromConfig.builder().name("root").done();
+        SelfFromConfig child = SelfFromConfig.builder().name("child").from(root).done();
         assertEquals("root", child.from().name());
 
         SelfFromConfig cloned = child.cloneBuilder().name("child2").done();
         assertEquals("child2", cloned.name());
         assertEquals(root, cloned.from());
+    }
+
+    @Test
+    void conventionConfigAndTopLevelInterfaceGenerateUnderOwnedSjcShadows() {
+        SolvingContext ctx = SolvingContext.builder()
+                .target("SHOVEL")
+                .done();
+
+        assertEquals("SHOVEL", ctx.target());
+        assertEquals(50, ctx.limit());
+        assertEquals(null, ctx.hint());
+        assertEquals("SHOVEL:50", ctx.label());
+        assertTrue(ctx.steps().isEmpty());
+        assertTrue(ctx.toString().startsWith("SolvingContext{"));
+
+        SolvingContext next = ctx.cloneBuilder().limit(99).hint("north").done();
+        assertEquals(99, next.limit());
+        assertEquals("north", next.hint());
+        assertEquals(50, ctx.limit());
+
+        Endpoint ep = Endpoint.builder().host("example.org").done();
+        assertEquals("example.org", ep.host());
+        assertEquals(443, ep.port());
+
+        TopEndpoint topEp = TopEndpoint.builder().url("https://mywiki.me").done();
+        assertEquals("https://mywiki.me", topEp.url());
+        assertEquals(200, topEp.expectedStatus());
+
+        assertThrows(MissingPropertyException.class, () -> SolvingContext.builder().target(null).done());
+        assertThrows(IllegalArgumentException.class, () -> SolvingContext.builder().target("X").limit(-1).done());
+    }
+
+    @Test
+    void excludeFromToStringAndExcludeFromEqualsWorkOnSimpleConfig() {
+        ExcludedFieldsConfig c1 = ExcludedFieldsConfig.builder()
+                .id("svc-1")
+                .secret("s3cr3t")
+                .fetchedAtMillis(100L)
+                .done();
+        ExcludedFieldsConfig c2 = ExcludedFieldsConfig.builder()
+                .id("svc-1")
+                .secret("s3cr3t")
+                .fetchedAtMillis(999L)
+                .done();
+
+        assertEquals(c1, c2);
+        assertEquals(c1.hashCode(), c2.hashCode());
+        String s1 = c1.toString();
+        assertTrue(s1.contains("id=svc-1"), s1);
+        assertTrue(s1.contains("fetchedAtMillis=100"), s1);
+        assertFalse(s1.contains("s3cr3t"), s1);
+        assertFalse(s1.contains("secret="), s1);
+
+        AllExcludedConfig a1 = AllExcludedConfig.builder().hidden("one").done();
+        AllExcludedConfig a2 = AllExcludedConfig.builder().hidden("two").done();
+        assertEquals(a1, a2);
+        assertEquals(a1.hashCode(), a2.hashCode());
+        assertEquals("AllExcludedConfig{}", a1.toString());
     }
 }
